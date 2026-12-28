@@ -44,3 +44,4 @@ details{margin-top:18px;border-top:1px solid var(--line);padding-top:10px}summar
 @media(max-width:600px){#log thead{display:none}#log tr{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;padding:12px 0;border-bottom:1px solid var(--line)}#log td{border:0;padding:3px 0}#log td::before{content:attr(data-l);display:block;font-size:13px;color:var(--mute)}.transport{gap:6px}.transport button{padding:8px 10px}}
 .locked .transport,.locked #over,.locked #steps{pointer-events:none;opacity:.6}.locked #over{opacity:1}#foot-note{margin-bottom:10px!important}
 .alert .row{margin-bottom:0}.alert .row select{width:auto;flex:1;margin:0}#steps button{font-size:14px}details label{margin-top:10px}
+.tick{display:flex;gap:10px;align-items:center;min-height:44px}.tick[hidden]{display:none}.tick input{width:20px;height:20px;flex:none;margin:0}

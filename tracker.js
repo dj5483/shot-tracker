@@ -38,12 +38,15 @@
         for (let k = -1; k <= 1; k++) for (let j = -1; j <= 1; j++) { const r = q + k * w + j; if (mask[r] === 1 || mask[r] === 2) { mask[r] = 3; stack[sp++] = r; } }
       }
       if (many) continue;
-      let a = 0, sx = 0, sy = 0; // area and centre of the filled outline
-      for (let r = y0; r <= y1; r++) if (R[r] >= 0) { const c = R[r] - L[r] + 1; a += c; sx += c * (R[r] + L[r]) / 2; sy += c * r; }
+      let a = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0; // area, centre and spread of the filled outline
+      for (let r = y0; r <= y1; r++) if (R[r] >= 0) { const c = R[r] - L[r] + 1; const m = (R[r] + L[r]) / 2 - x; a += c; sx += c * m; sy += c * (r - y); xx += c * (m * m + c * c / 12); yy += c * ((r - y) ** 2 + 1 / 12); xy += c * m * (r - y); }
       if (a < Math.max(3, 0.18 * dMin * dMin) || a > cap) continue;
       const bw = x1 - x0 + 1, bh = y1 - y0 + 1, lo = Math.min(bw, bh), hi = Math.max(bw, bh);
       if (lo > dMax * 1.7 || hi > dMax * 4.5) continue;
-      out.push({ x: sx / a + 0.5, y: sy / a + 0.5, d: Math.sqrt(4 * a / Math.PI), n, fill: a / (bw * bh), c: sw / n, dark: dark / n, flat: bw / bh });
+      sx /= a; sy /= a; const A = xx / a - sx * sx, B = xy / a - sx * sy, C = yy / a - sy * sy, m = (A + C) / 2, e = Math.hypot((A - C) / 2, B), long = Math.sqrt((m + e) / Math.max(0.05, m - e));
+      // across the direction of travel, motion blur leaves the ball's width as it is
+      const wide = Math.sqrt(Math.max(0.05, m - e)) * (4 - 0.54 * Math.min(1, (long - 1) / 1.5));
+      out.push({ x: x + sx + 0.5, y: y + sy + 0.5, wide, long, d: Math.sqrt(4 * a / Math.PI), n, fill: a / (bw * bh), c: sw / n, dark: dark / n, flat: bw / bh });
     }
     return out;
   }
@@ -60,16 +63,17 @@
     ds.sort((a, b) => a - b); const nz = ds[ds.length >> 1], thr = Math.max(16, 5 * nz + 8), low = Math.max(9, 3 * nz + 4);
     const dMin = Math.min(o.dEnd, rest.d), dMax = rest.d * 1.15;
     const cands = frames.map(f => blobs(f.g, bg, w, h, thr, low, dMin, dMax, buf)), moved = cands.filter(c => !c).length;
+    if (o.free) cands.forEach((c, i) => c && (cands[i] = c.filter(b => b.wide > 0.5 * dMin && b.long < 6)));
     const L = frames.map((f, i) => ({ t: f.t, c: (cands[i] || []).filter(c => Math.hypot(c.x - rest.x, c.y - rest.y) > 0.6 * rest.d) }));
     let link = chain(L, o, dMin);
     // A ball in the air and its shadow both move like a kick. Look for a second chain, and if one
     // runs above the other, the upper one is the ball.
-    if (link.length) {
+    if (link.length && !o.free) {
       const mine = new Set(link.map(q => q.c)), two = chain(L.map(f => ({ t: f.t, c: f.c.filter(c => !mine.has(c) && shadowy(c) < 1) })), o, dMin);
       const at = new Map(link.map(q => [q.i, q])), both = two.filter(q => at.has(q.i)), dark = l => l.reduce((s, q) => s + shadowy(q.c), 0) / l.length;
       if (two.length >= 6 && both.length >= Math.max(5, link.length * 0.4) && both.filter(q => q.y < at.get(q.i).y - 0.3 * q.d).length > both.length * 0.8 && dark(link) > 0.4 && dark(two) < dark(link) - 0.2) link = two;
     }
-    return { pts: link, cands: L, bg, moved: moved > frames.length * 0.3, thr, shadow: link.length ? link.reduce((s, q) => s + shadowy(q.c), 0) / link.length : 0 };
+    return { pts: link, alts: link.alts, cands: L, bg, moved: moved > frames.length * 0.3, thr, shadow: link.length ? link.reduce((s, q) => s + shadowy(q.c), 0) / link.length : 0 };
   }
 
   function chain(L, o, dMin) {
@@ -108,15 +112,29 @@
       for (const s of next) { const k = Math.round(s.x) + ':' + Math.round(s.y) + ':' + s.miss, n = per.get(k) || 0; if (n < 4) { per.set(k, n + 1); live.push(s); } if (live.length >= 400) break; }
     }
     done.push(...live);
-    let best = null;
+    let best = null; const many = [];
     for (const s of done) {
       const first = (() => { let p = s.pts; while (p.prev) p = p.prev; return p; })();
       const go = Math.hypot(s.pts.c.x - first.c.x, s.pts.c.y - first.c.y) / D; // a ball travels; a twitching leg does not
-      const v = s.score + Math.min(6, go * 1.2); if (s.len >= 5 && (!best || v > best.v)) best = { v, s };
+      let v = s.score + Math.min(6, go * 1.2);
+      if (o.free) { // with no goal the flight may last a few frames only, so what counts is how fast the thing flies off, in its own widths, early on
+        v = 0; for (let p = s.pts; p.prev; p = p.prev) { const q = p.prev, dt = L[p.i].t - L[q.i].t, sp = Math.hypot(p.c.x - q.c.x, p.c.y - q.c.y) / dt / Math.max(4, Math.min(p.c.wide, q.c.wide)); v += Math.min(1, Math.max(-0.5, (sp - 9) / 14)) * Math.min(dt, 0.06) / fd * Math.max(0, 1 - (L[p.i].t - kick) / 0.5); }
+        v = Math.min(v, 0.2 / fd) - 1.2 * Math.hypot(first.c.x - rest.x, first.c.y - rest.y) / D / Math.max(1, 40 * (L[first.i].t - kick)) - 0.3 * shadowy(first.c);
+        { let p = s.pts; while (p.prev && p.prev.prev) p = p.prev; const a = [first.c.x - rest.x, first.c.y - rest.y], b = [p.c.x - first.c.x, p.c.y - first.c.y]; v -= 2 * (1 - (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b) + 1e-6)); } // it keeps going the way it left its spot
+        v += 1.5 * s.score / (s.len + s.miss);
+      }
+      if (s.len >= (o.free ? 4 : 5) && (!best || v > best.v)) best = { v, s };
+      if (o.free && s.len >= 4) many.push({ v, s });
     }
     if (!best) return [];
-    const out = []; for (let p = best.s.pts; p; p = p.prev) out.push({ t: L[p.i].t, x: p.c.x, y: p.c.y, d: p.c.d, i: p.i, c: p.c });
-    return out.reverse();
+    const list = b => { const out = []; for (let p = b.s.pts; p; p = p.prev) out.push({ t: L[p.i].t, x: p.c.x, y: p.c.y, d: p.c.d, wide: p.c.wide, i: p.i, c: p.c }); out.score = b.v; return out.reverse(); };
+    const out = list(best);
+    if (o.free) { // hand back the best few different paths, for the flight fit to judge
+      many.sort((a, b) => b.v - a.v); const alts = [], sets = [];
+      for (const b of many) { const l = list(b), S = new Set(l.map(q => q.c)); if (sets.every(T => l.filter(q => T.has(q.c)).length < 0.6 * Math.min(l.length, T.size))) { alts.push(l); sets.push(S); } if (alts.length === 8) break; }
+      out.alts = alts;
+    }
+    return out;
   }
 
   /* Second pass: given where the fitted flight says the ball should be, take the nearest blob in
@@ -129,7 +147,7 @@
       let b = null, bd = tol(p);
       for (const c of f.c) { const e = Math.hypot(c.x - p.x, c.y - p.y); const round = c.flat > 0.75 && c.flat < 1.33, big = p.d > 12; // a clipped or merged ball has its centre in the wrong place
         if (e < bd && c.d < p.d * (big && round ? 1.4 : 2) + 3 && c.d > p.d * (big ? 0.8 : 0.4)) { bd = e; b = c; } }
-      if (b) out.push({ t: f.t, x: b.x, y: b.y, d: b.d, i });
+      if (b) out.push({ t: f.t, x: b.x, y: b.y, d: b.d, wide: b.wide, i });
     });
     return out;
   }
@@ -143,6 +161,42 @@
       if (!dx && !dy) zero = e; if (e < best) { best = e; bx = dx; by = dy; }
     }
     return best < zero * 0.7 ? [bx, by] : [0, 0];
+  }
+
+  /* Undo the drift of a hand-held phone. Well-marked patches of the frame at the kick are found again
+     in every other frame, and each frame is moved, turned and scaled to match. Players and the ball
+     move their patches differently from the rest, and such patches are dropped.
+     Returns one {a, b, x, y} per frame, or null when the phone was still: a point p of the kick frame
+     sits at (a px - b py + x, b px + a py + y) in that frame. */
+  function steady(frames, w, h, k0) {
+    const ref = frames[k0].g, S = spotsOf(ref, w, h, 14, 9, 36); if (S.length < 8) return null;
+    const r = 12, out = frames.map(() => ({ a: 1, b: 0, x: 0, y: 0 })), at = (T, p) => [T.a * p.x - T.b * p.y + T.x, T.b * p.x + T.a * p.y + T.y];
+    const find = (g, p, X, Y, s) => { // block match around the expected place, then a fraction of a pixel by least squares
+      X = Math.round(X); Y = Math.round(Y); if (X < r + s + 2 || Y < r + s + 2 || X > w - r - s - 3 || Y > h - r - s - 3) return null;
+      let best = Infinity, bx = 0, by = 0; for (let v = -s; v <= s; v++) for (let u = -s; u <= s; u++) { let e = 0; for (let j = -r; j <= r && e < best; j += 3) for (let i = -r; i <= r; i += 3) e += Math.abs(ref[(p.y + j) * w + p.x + i] - g[(Y + v + j) * w + X + u + i]); if (e < best) { best = e; bx = u; by = v; } }
+      let A = 0, B = 0, C = 0, P = 0, Q = 0; X += bx; Y += by; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) { const q = (Y + j) * w + X + i, gx = (g[q + 1] - g[q - 1]) / 2, gy = (g[q + w] - g[q - w]) / 2, d = ref[(p.y + j) * w + p.x + i] - g[q]; A += gx * gx; B += gx * gy; C += gy * gy; P += gx * d; Q += gy * d; }
+      const D = A * C - B * B; if (D < 1) return null; const c = v => Math.max(-0.7, Math.min(0.7, v)); return [X + c((C * P - B * Q) / D), Y + c((A * Q - B * P) / D)];
+    };
+    const fit = M => { // similarity by least squares, dropping the worst patches a few times
+      let U = M; for (let n = 0; ; n++) {
+        const m = U.length; let px = 0, py = 0, qx = 0, qy = 0; for (const [p, q] of U) { px += p.x / m; py += p.y / m; qx += q[0] / m; qy += q[1] / m; }
+        let s = 0, a = 0, b = 0; for (const [p, q] of U) { const u = p.x - px, v = p.y - py, X = q[0] - qx, Y = q[1] - qy; s += u * u + v * v; a += u * X + v * Y; b += u * Y - v * X; } a /= s; b /= s;
+        const T = { a, b, x: qx - a * px + b * py, y: qy - b * px - a * py }; const off = M.map(([p, q]) => { const z = at(T, p); return Math.hypot(z[0] - q[0], z[1] - q[1]); }), mid = off.slice().sort((x, y) => x - y)[M.length >> 1];
+        T.off = mid; if (n === 6) return T; const lim = Math.max(0.6, 2.2 * mid), K = M.filter((_, i) => off[i] <= lim); if (K.length < 6) return T; U = K;
+      }
+    };
+    for (const dir of [1, -1]) { let T = out[k0], V = null; for (let i = k0 + dir; i >= 0 && i < frames.length; i += dir) { const g = frames[i].g, M = [], s = i === k0 + dir ? 8 : 5; for (const p of S) { const z = at(T, p), q = find(g, p, z[0] + (V ? V[0] : 0), z[1] + (V ? V[1] : 0), s); if (q) M.push([p, q]); } if (M.length >= 6) { const N = fit(M); if (N.off < 3 && Math.abs(N.a - 1) < 0.15 && Math.abs(N.b) < 0.2) { V = [N.x - T.x, N.y - T.y].map(v => Math.max(-6, Math.min(6, v))); if (Math.abs(N.a - T.a) + Math.abs(N.b - T.b) > 0.004) V = null; T = N; } } out[i] = T; } }
+    const far = Math.max(...out.map(T => Math.max(...[[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => { const z = at(T, { x, y }); return Math.hypot(z[0] - x, z[1] - y); }))));
+    out.far = far; return far < 1.2 ? null : out;
+  }
+  function spotsOf(g, w, h, nx, ny, most) { // patches with detail in both directions, spread over the picture
+    const r = 12, L = []; for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const x = Math.round((i + 0.5) * w / nx), y = Math.round((j + 0.5) * h / ny); if (x < r + 2 || y < r + 2 || x > w - r - 3 || y > h - r - 3) continue;
+      let A = 0, B = 0, C = 0; for (let v = -r; v <= r; v += 2) for (let u = -r; u <= r; u += 2) { const p = (y + v) * w + x + u, gx = g[p + 1] - g[p - 1], gy = g[p + w] - g[p - w]; A += gx * gx; B += gx * gy; C += gy * gy; } L.push({ x, y, q: (A + C) / 2 - Math.hypot((A - C) / 2, B) }); }
+    return L.sort((p, q) => q.q - p.q).slice(0, most).filter(p => p.q > 169 * 4);
+  }
+  function warp(g, T, w, h, ref) { // the frame as it would look from where the phone was at the kick
+    const o = new Uint8Array(w * h); for (let y = 0, p = 0; y < h; y++) { let X = -T.b * y + T.x, Y = T.a * y + T.y; for (let x = 0; x < w; x++, p++, X += T.a, Y += T.b) { const i = Math.floor(X), j = Math.floor(Y); if (i < 0 || j < 0 || i >= w - 1 || j >= h - 1) { o[p] = ref[p]; continue; } const u = X - i, v = Y - j, q = j * w + i; o[p] = (g[q] * (1 - u) + g[q + 1] * u) * (1 - v) + (g[q + w] * (1 - u) + g[q + w + 1] * u) * v + 0.5; } }
+    return o;
   }
 
   /* How far the picture wanders over the clip, in pixels: the largest total shift from the first
@@ -197,6 +251,6 @@
     return Math.abs(d / rest.d - 1) < 0.2 && Math.hypot(x - rest.x, y - rest.y) < 0.2 * rest.d && Math.abs(tall / d - 1) < 0.15 ? { x, y, d } : null;
   }
 
-  const api = { outline, plane, pickPlane, background, blobs, track, refine, shift, wander };
+  const api = { outline, plane, pickPlane, background, blobs, track, refine, shift, wander, steady, warp };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Tracker = api;
 })(typeof self !== 'undefined' ? self : this);

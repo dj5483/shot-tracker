@@ -313,9 +313,81 @@
       view: 'side', p: best.p, cost: best.cost, chi, used: use, val: stats(best.p), sd, t0: best.p[6], lastT: end, medPx: chi * sig, path: path(best.p, end - best.p[6] + 0.1) };
   }
 
+  /* ---------- fit with no goal in view ---------- */
+  /* The ball gives the scale: its resting size sets how far away it is, and it shrinks as it flies
+     off. The player's height and gravity help to find which way is up. The camera stands at x = y = 0
+     and faces along y, so yaw and position are pinned. Parameters are those of the goal view plus a
+     shared error of the measured sizes, since blur and light change them all in the same way. */
+  const FSTEPS = [...STEPS, 1e-4], SIZE_SD = 0.06, SIZE_BIAS = 0.05;
+  function freeCamResiduals(p, inp) {
+    const u = Math.max(inp.W, inp.H) / 1920, r = [(p[0] - Math.log(0.75)) / LENS_SD, p[1] / 1e-3, p[4] / 1e-3, p[5] / 1e-3, p[3] / 0.06, inp.phone ? (p[6] - inp.phone) / 0.12 : (p[6] - 1.4) / 0.6, (p[2] + 0.12) / 0.35];
+    const k = makeCam(p, inp.W, inp.H);
+    if (inp.player) {
+      const { feet, head, h } = inp.player, px = Math.hypot(head[0] - feet[0], head[1] - feet[1]), d = ray(k, feet[0], feet[1]), s = d[2] < -1e-4 ? Math.min(200, -p[6] / d[2]) : 200;
+      const a = project(k, [s * d[0], s * d[1], h]), c = x => Math.max(-60, Math.min(60, x)); r.push(c((a[1] - head[1]) / (0.025 * px + 2 * u)), c((a[0] - head[0]) / (0.08 * px + 2 * u)));
+    }
+    return r.concat(restResiduals(p, p[7], p[8], { ...inp, dist: null }));
+  }
+  function fitFree(inp, ground) {
+    const u = Math.max(inp.W, inp.H) / 1920, L = Math.max(inp.W, inp.H), frame = inp.frame, R = inp.ball.r, DR = dragOf(inp.ball), MIN = 4;
+    const all = inp.pts.filter(q => q.t > inp.tKick + 0.1 * frame).sort((a, b) => a.t - b.t); if (all.length < MIN) return { error: 'few' };
+    let cam = null;
+    for (const pitch of [0, -0.2, -0.45]) for (const lf of [Math.log(0.7), Math.log(0.85)]) {
+      const y = Math.exp(lf) * L * 2 * R / inp.rest.d, f = leastSquares(p => freeCamResiduals(p, inp), [lf, 0, pitch, 0, 0, 0, inp.phone || 1.3, (inp.rest.x - inp.W / 2) / (Math.exp(lf) * L) * y, y], STEPS.slice(0, 9), 50);
+      if (!cam || f.cost < cam.cost) cam = f;
+    }
+    if (cam.cost > 60) return { error: 'player' };
+    const k0 = makeCam(cam.p, inp.W, inp.H), sig = q => (q.manual ? 1.5 : 1.2) * u + 0.35, big = q => Math.hypot(SIZE_SD, 1.2 * u / q.d);
+    const resid = (p, list) => {
+      const k = makeCam(p, inp.W, inp.H), F = fly(shotOf(p, ground, R), list[list.length - 1].t - p[15] + 0.02), r = freeCamResiduals(p, inp);
+      for (const q of list) {
+        const a = project(k, F.at(q.t - p[15])), sd = sig(q); let dx = (a[0] - q.x) / sd, dy = (a[1] - q.y) / sd; const m = Math.hypot(dx, dy);
+        if (m > 3) { const w = Math.sqrt(6 * m - 9) / m; dx *= w; dy *= w; } r.push(dx, dy);
+        if (q.d && !q.manual) { let e = (Math.log(k.f * 2 * R / a[2] / q.d) - p[16]) / big(q); if (Math.abs(e) > 2) e = Math.sign(e) * Math.sqrt(4 * Math.abs(e) - 4); r.push(e); }
+      }
+      r.push((p[12] - DR) / (DR * 0.4), p[13] / SIDE_SD, (p[14] - (ground ? 0.005 : 0)) / BACK_SD, (p[15] - inp.tKick - 0.3 * frame) / Math.max(0.8 * frame, 0.015), ground ? p[11] : 0, p[16] / SIZE_BIAS);
+      return r;
+    };
+    const solve = (p, list, n = 40) => leastSquares(q => resid(q, list), p, FSTEPS, n);
+    const miss = (f, q) => { const k = makeCam(f.p, inp.W, inp.H), a = project(k, fly(shotOf(f.p, ground, R), Math.max(0.02, q.t - f.p[15] + 0.02)).at(q.t - f.p[15])); return Math.hypot(a[0] - q.x, a[1] - q.y) / sig(q); };
+    let use = all.slice(0, Math.max(MIN, Math.min(6, Math.round(0.1 / frame)))), best = null;
+    const P0 = [cam.p[7], cam.p[8], R], e = use[use.length - 1], dt = Math.max(frame, e.t - inp.tKick - 0.4 * frame), D = ray(k0, e.x, e.y);
+    for (const g of [0.85, 1.05, 1.3, 1.7]) {
+      const y = ground && D[2] < -1e-3 ? (R - cam.p[6]) / D[2] : k0.f * 2 * R / inp.rest.d * g, P = [y * D[0], y * D[1], cam.p[6] + y * D[2]], v = P.map((x, i) => (x - P0[i]) / dt); v[2] += G * dt / 2;
+      const f = solve([...cam.p, ...v.map(x => Math.max(-40, Math.min(40, x))), DR, 0, ground ? 0.005 : 0, inp.tKick + 0.4 * frame, 0], use, 30); if (!best || f.cost < best.cost) best = f;
+    }
+    // Take in the later points step by step, and stop where the ball meets the ground, a wall or a person
+    const landing = p => ground ? null : fly(shotOf(p, ground, R), 3.5).first(a => a[5] < 0 ? R - a[2] : -1);
+    let i = all.indexOf(e) + 1, bad = 0;
+    // the starting points may already hold a bounce off something close
+    while (use.length > MIN && Math.max(...use.map(q => miss(best, q))) > 4) { use = use.slice(0, -1); best = solve(best.p, use); i--; }
+    while (i < all.length) {
+      const step = Math.max(1, Math.round(use.length * 0.12)), add = all.slice(i, i + step), land = landing(best.p);
+      if (use.length > 5 && land != null && add[0].t > best.p[15] + land - 0.2 * frame || add[0].t - use[use.length - 1].t > Math.max(0.12, 3.5 * frame)) break;
+      const f = solve(best.p, use.concat(add), 15), m = add.map(q => miss(f, q)), worst = Math.max(...m), rest = f.cost - best.cost;
+      if (worst < 3.5 && rest < 9 * add.length + 6) { use = use.concat(add); best = f; bad = 0; i += step; }
+      else if (add.length > 1) { let n = 0; while (n < add.length) { const f1 = solve(best.p, use.concat(add[n]), 15); if (miss(f1, add[n]) < 3.5 && f1.cost - best.cost < 12) { use = use.concat(add[n]); best = f1; bad = 0; } else if (++bad >= 2) break; n++; } if (bad >= 2) break; i += step; }
+      else if (++bad >= 2) break; else i++;
+    }
+    best = solve(best.p, use, 60);
+    for (const m of [0.75, 1.3]) { const q = best.p.slice(); q[10] *= m; const f = solve(q, use); if (f.cost < best.cost - 0.01) best = f; }
+    const t1 = use[use.length - 1].t;
+    const stats = p => { const s = shotOf(p, ground, R), v = s.v, a = fly(s, t1 - p[15] + 0.02).at(t1 - p[15]), hv = Math.hypot(v[0], v[1]) || 1e-6, X = a[0] - s.p[0], Y = a[1] - s.p[1];
+      return [Math.hypot(...v), Math.atan2(v[2], hv) * 180 / Math.PI, (X * v[1] - Y * v[0]) / hv, Math.hypot(X, Y), a[2]]; };
+    const val = stats(best.p), chi = Math.max(1, Math.sqrt(best.cost / Math.max(1, best.r.length - best.p.length)));
+    const sd = best.cov ? spread(stats, best.p, best.cov, FSTEPS).map(x => x * chi) : val.map(() => Infinity), land = landing(best.p);
+    return { all, end: t1, off: q => miss(best, q), view: 'free', ground, R, p: best.p, cost: best.cost, chi, used: use, val, sd, cam: makeCam(best.p, inp.W, inp.H), t0: best.p[15], lastT: t1, medPx: chi * (1.2 * u + 0.35), bounced: false, reaches: false,
+      stopped: all.some(q => q.t > t1) || land == null || t1 < best.p[15] + land - 2 * frame };
+  }
+
   /* ---------- top level ---------- */
   function measure(inp) {
     if (inp.view === 'side') return robust(fitSide, inp);
+    if (inp.view === 'free') {
+      const air = fitFree(inp, false); if (air.error || inp.roll === 'air') return air;
+      const grd = fitFree(inp, true); if (inp.roll === 'ground') { grd.asked = true; return grd; }
+      return !grd.error && grd.chi < 1.4 && grd.used.length >= air.used.length && grd.cost < air.cost + 6 && air.val[1] < 4 ? grd : air;
+    }
     inp._cam = inp._cam || fitCamera(inp);
     const air = robust(q => fitGoalView(q, false), inp);
     if (air.error) return air;
@@ -350,6 +422,6 @@
     return best.f === 1 ? null : best.f;
   }
 
-  const api = { G, BALLS, MPH, FT, leastSquares, makeCam, project, onGoalPlane, fly, fitCamera, measure, chooseGoal, checkTiming, shotOf };
+  const api = { G, BALLS, MPH, FT, leastSquares, makeCam, project, onGoalPlane, fly, fitCamera, measure, chooseGoal, checkTiming, shotOf, fitFree };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
 })(typeof self !== 'undefined' ? self : this);

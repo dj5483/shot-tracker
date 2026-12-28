@@ -21,8 +21,9 @@
       <p>For the best numbers, record in your camera app at 1080p and 60 fps, then upload. Recording from this page can come out at a lower quality on some iPhones.</p>
       <fieldset><legend>How was it filmed?</legend>
         <label class="pick"><input type="radio" name="view" id="view-goal" value="goal" checked><span><b>Behind the ball, goal in view</b>All four stats</span></label>
-        <label class="pick"><input type="radio" name="view" id="view-side" value="side"><span><b>From the side</b>Speed and lift only</span></label></fieldset>
-      <ul class="tips"><li>Keep the phone completely still, on a tripod or a bag.</li><li>Stand it about 6 yards behind the ball and 2 yards to the side, away from the run-up.</li><li>Film at 1x zoom, with the player’s head and feet in view near the ball.</li><li>Get the ball and all four goal corners in the picture.</li></ul>
+        <label class="pick"><input type="radio" name="view" id="view-side" value="side"><span><b>From the side</b>Speed and lift only</span></label>
+        <label class="pick"><input type="radio" name="view" id="view-free" value="free"><span><b>No goal, anywhere</b>Speed, lift, and curve on longer shots</span></label></fieldset>
+      <ul class="tips"><li>Keep the phone completely still, on a tripod or a bag.</li><li>Stand it about 6 yards behind the ball and 2 yards to the side, away from the run-up.</li><li>Film at 1x zoom, with the player’s head and feet in view near the ball.</li><li>Get the ball and all four goal corners in the picture. With no goal, get as much of the ball’s flight as you can.</li></ul>
       <h3>Try a sample</h3><div id="samples" class="row"></div>
       <p class="small">The samples are drawn by computer, so their real speed, lift, curve and placement are known.</p>
     </div>
@@ -38,9 +39,10 @@
     </div>
     <div data-step="player" hidden>
       <h2>Add the player’s height</h2>
-      <p>The app uses it to work out the size of the goal, so you don’t have to measure one.</p>
+      <p id="player-why"></p>
       <div class="pair"><label>Feet<span class="unit"><input id="tall-ft" type="number" min="2" max="7" step="1" inputmode="numeric" required>ft</span></label><label>Inches<span class="unit"><input id="tall-in" type="number" min="0" max="11.9" step="0.5" value="0" inputmode="decimal">in</span></label></div>
-      <p>Now find a frame where the player stands tall near the ball, with head and feet in view. Drag one marker to the top of the head and the other to the ground under the feet.</p>
+      <label class="tick" id="cut-wrap" hidden><input type="checkbox" id="cut-off"><span>The head or feet are out of the picture</span></label>
+      <p id="mark-help">Now find a frame where the player stands tall near the ball, with head and feet in view. Drag one marker to the top of the head and the other to the ground under the feet.</p>
       <p id="tall-note" class="small" role="status"></p>
       <button class="main" data-next>Next</button>
     </div>
@@ -55,6 +57,11 @@
       <p>Drag the two ends onto something with a length you know. It must be as far from the phone as the ball is.</p>
       <div class="row"><button id="ref-player">Use the player</button><button id="ref-ball">Use the ball</button><button id="ref-post">Use a goal post</button></div>
       <label>Real length<span class="unit"><input id="ref-len" type="number" min="0.2" max="60" step="0.01" value="0.72" inputmode="decimal">ft</span></label></div>
+      <div id="free-form" hidden><h2>Track the shot</h2>
+      <p>No goal needed. The size of the ball sets the scale: how big it looks at rest and how fast it shrinks show its speed.</p>
+      <label>How high was the phone off the ground?<span class="unit"><input id="phone-ft" type="number" min="0" max="12" step="0.5" placeholder="Not sure" inputmode="decimal">ft</span></label>
+      <p class="small">A guess to the nearest half foot is enough. It makes the lift angle much surer. Knee high is about 1.5 ft and waist high about 3 ft.</p>
+      <p class="small">Check that the ring fits the ball closely. A ring that is 5% too big makes the speed about 5% too low. Film at 1x zoom, or the numbers will be wrong.</p></div>
       <button class="main" id="go-track">Track the ball</button>
     </div>
     <div data-step="track" hidden>
@@ -73,7 +80,7 @@
       <div class="foot"><h3>Kicking foot</h3><div class="seg"><label><input type="radio" name="foot" id="foot-L" value="L"><span>Left</span></label><label><input type="radio" name="foot" id="foot-R" value="R"><span>Right</span></label></div><p id="foot-note" class="small"></p><button id="find-foot">Work out the foot from the video</button></div>
       <button class="main" id="save">Save to my shots</button><p id="save-note" class="small" role="status"></p>
       <div id="known"></div>
-      <details><summary>How far to trust these numbers</summary><p>Every number is an estimate from one camera. The app works out the goal size, the distance and where the phone was from the player’s height, the ball size and the goal corners. Then it finds the ball flight, with gravity, air drag and spin, that best matches the tracked path. The range under each number is where the true value should fall about 9 times in 10, if the marks, the height and the goal size are right.</p><p>Placement is the firmest, because the ball is measured against the goal itself. Speed is the loosest, because it depends on the distance to the goal. In simulated shots the app picked the right goal size about 8 times in 10, so check it. Typing in the real distance makes the speed firmer. If a clip can't support a number, the app leaves it out and says why.</p><p>The speed, lift, curve and placement have been tested on computer-drawn clips only. Real clips may do worse.</p><p>The kicking foot is read from the player’s pose. In a small test on real kicks filmed from behind it never picked the wrong foot without asking, but it can be fooled, so check it.</p></details>
+      <details><summary>How far to trust these numbers</summary><p>Every number is an estimate from one camera. The app works out the goal size, the distance and where the phone was from the player’s height, the ball size and the goal corners. Then it finds the ball flight, with gravity, air drag and spin, that best matches the tracked path. The range under each number is where the true value should fall about 9 times in 10, if the marks, the height and the goal size are right.</p><p>Placement is the firmest, because the ball is measured against the goal itself. Speed is the loosest, because it depends on the distance to the goal. In simulated shots the app picked the right goal size about 8 times in 10, so check it. Typing in the real distance makes the speed firmer. If a clip can't support a number, the app leaves it out and says why.</p><p>With no goal in the picture the ball size is the only scale, so the ranges are wider, and the app can’t give placement.</p><p>The speed, lift, curve and placement have been tested on computer-drawn clips only. Real clips may do worse.</p><p>The kicking foot is read from the player’s pose. In a small test on real kicks filmed from behind it never picked the wrong foot without asking, but it can be fooled, so check it.</p></details>
     </div>
   </section>
 </main>

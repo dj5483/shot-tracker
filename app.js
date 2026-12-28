@@ -5,7 +5,7 @@ const video = $('video'), over = $('over'), HOT = '#ff5a1f', FT = 3.28084;
 const STEPS = [['clip', 'Clip'], ['ball', 'Ball'], ['player', 'Player'], ['goal', 'Goal'], ['track', 'Path'], ['result', 'Result']];
 const GOALS = [['Full size, 24 × 8 ft', 24, 8], ['Youth 11 v 11, 21 × 7 ft', 21, 7], ['Youth 9 v 9, 18.5 × 6.5 ft', 18.5, 6.5], ['Small, 12 × 6 ft', 12, 6], ['Futsal, 9.8 × 6.6 ft', 9.84, 6.56]];
 const CIRC = { 5: '27 to 28 in around', 4: '25 to 26 in around', 3: '23 to 24 in around', 2: '20 to 22 in around', 1: '17 to 19 in around' };
-const HINT = { clip: '', ball: 'Tap the ball while it is still. Drag the ring edge to resize it.', player: 'Drag the markers to the top of the head and the ground under the feet.', goal: 'Drag the four markers to the inside corners of the goal.', ref: 'Drag the two ends onto a length you know.', track: 'Tap the ball to set its place in this frame.', result: '' };
+const HINT = { clip: '', ball: 'Tap the ball while it is still. Drag the ring edge to resize it.', player: 'Drag the markers to the top of the head and the ground under the feet.', goal: 'Drag the four markers to the inside corners of the goal.', ref: 'Drag the two ends onto a length you know.', free: '', track: 'Tap the ball to set its place in this frame.', result: '' };
 const st = { step: 'clip', view: 'goal', W: 1920, H: 1080, dt: 1 / 60, now: 0, dur: 1, corners: null, player: null, autoGoal: null, rest: null, tKick: null, ref: null, pts: [], res: null, sum: null, undo: [], foot: null, footBy: null, sample: null, name: '', ready: false, drag: null, playing: false, moved: false, slowHint: null };
 
 /* ---------- settings kept in this browser ---------- */
@@ -24,14 +24,17 @@ function typedGoal() { const i = $('goal-size').value; if (i === 'auto') return 
 const goal = () => typedGoal() || st.autoGoal || { w: 24 / FT, h: 8 / FT }; // the size in use
 const dist = () => +$('dist').value > 0 ? clamp(+$('dist').value, 0.5, 70) * +$('dist-unit').value : null;
 const tall = () => { const f = +$('tall-ft').value, i = +$('tall-in').value || 0, m = (f * 12 + i) * 0.0254; return $('tall-ft').value !== '' && m >= 0.8 && m <= 2.3 ? m : null; };
-const playerSet = () => tall() && st.player && st.player.moved.head && st.player.moved.feet;
+const cutOff = () => st.view === 'free' && $('cut-off').checked; // head or feet out of the picture: only the height is known
+const marked = () => st.player && st.player.moved.head && st.player.moved.feet;
+const playerSet = () => tall() && (marked() || cutOff());
 function syncForms() {
   const s = $('ball-size').value; $('circ-wrap').hidden = s !== 'custom';
   $('ball-note').textContent = s === 'custom' ? 'Wrap a tape around the widest part. Air drag is estimated from the size.' : `A size ${s} ball is ${CIRC[s]}. The size sets the scale and how much the air slows the ball.`;
   $('goal-custom').hidden = $('goal-size').value !== 'custom';
   $('tall-note').textContent = !tall() ? 'Enter the height to go on.' : !playerSet() ? 'Place both markers to go on.' : '';
-  $('goal-form').hidden = st.view === 'side'; $('ref-form').hidden = st.view !== 'side';
-  $('steps').querySelectorAll('button')[3].textContent = st.view === 'side' ? 'Scale' : 'Goal';
+  $('goal-form').hidden = st.view !== 'goal'; $('ref-form').hidden = st.view !== 'side'; $('free-form').hidden = st.view !== 'free'; $('cut-wrap').hidden = st.view !== 'free'; $('mark-help').hidden = cutOff();
+  $('player-why').textContent = st.view === 'goal' ? 'The app uses it to work out the size of the goal, so you don’t have to measure one.' : st.view === 'side' ? 'The app uses it as the scale.' : 'The app uses it with the ball size to work out how the phone was held.';
+  $('steps').querySelectorAll('button')[3].textContent = { side: 'Scale', free: 'Track' }[st.view] || 'Goal';
 }
 
 /* ---------- video ---------- */
@@ -65,7 +68,7 @@ async function frameSpacing() { // plays a moment of the clip to read the real g
 let url = null;
 async function openVideo(blob, name, sample) {
   busy('Opening the clip'); stopPlay();
-  Object.assign(st, { corners: null, player: null, autoGoal: null, goalOk: false, rest: null, tKick: null, ref: null, pts: [], res: null, sum: null, undo: [], foot: null, footBy: null, footMsg: '', footInfo: null, sample, name, ready: false, moved: false, slowHint: null, exact: false });
+  Object.assign(st, { corners: null, player: null, autoGoal: null, goalOk: false, rest: null, tKick: null, ref: null, pts: [], still: null, res: null, sum: null, undo: [], foot: null, footBy: null, footMsg: '', footInfo: null, sample, name, ready: false, moved: false, slowHint: null, exact: false });
   if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(blob); video.src = url;
   try { await new Promise((ok, no) => { video.onloadeddata = ok; video.onerror = no; setTimeout(no, 20000); video.load(); }); }
   catch { busy(); hint('This browser can’t play that clip. Try an MP4, or on iPhone set Camera formats to Most Compatible.'); return false; }
@@ -97,7 +100,7 @@ function pixels(w, h) { if (work.width !== w || work.height !== h) { work.width 
 const slow = () => +$('slow').value;
 function setup() {
   const k = slow(), r = st.ref;
-  return { view: st.view, ball: ball(), goal: typedGoal() || st.autoGoal, dist: dist(), player: playerSet() ? { feet: st.player.feet, head: st.player.head, h: tall() } : undefined, distSd: 0.3, corners: st.corners, rest: st.rest, tKick: st.tKick / k, roll: document.querySelector('[name=roll]:checked').value,
+  return { view: st.view, ball: ball(), goal: typedGoal() || st.autoGoal, dist: dist(), phone: st.view === 'free' && $('phone-ft').value !== '' ? clamp(+$('phone-ft').value, 0.1, 12) / FT : undefined, player: marked() && tall() && !cutOff() ? { feet: st.player.feet, head: st.player.head, h: tall() } : undefined, distSd: 0.3, corners: st.corners, rest: st.rest, tKick: st.tKick / k, roll: document.querySelector('[name=roll]:checked').value,
     ref: r && { px: Math.hypot(r.a[0] - r.b[0], r.a[1] - r.b[1]), m: Math.max(0.05, +$('ref-len').value / FT), sd: 0.02 + 2 * st.W / 1920 / Math.max(8, Math.hypot(r.a[0] - r.b[0], r.a[1] - r.b[1])) } };
 }
 async function runTrack() {
@@ -118,11 +121,11 @@ async function runTrack() {
 }
 function remeasure() {
   const k = slow(), pts = st.pts.map(q => ({ ...q, t: q.t / k }));
-  try { st.res = pts.length < 6 ? { error: 'few' } : P.measure(setup(), pts, st.W, st.H, st.dt / k); } catch (e) { console.error(e); st.res = { error: 'fit' }; }
+  try { st.res = pts.length < (st.view === 'free' ? 4 : 6) ? { error: 'few' } : P.measure(setup(), pts, st.W, st.H, st.dt / k); } catch (e) { console.error(e); st.res = { error: 'fit' }; }
   if (st.res.goal) { st.autoGoal = st.res.goal; st.odds = st.res.goals; }
   st.res.shadow = st.pts.some(q => q.manual) ? 0 : st.shadow;
   st.sum = P.summary(st.res, goal().w); st.slowHint = null;
-  if (!st.res.error && k === 1) { try { st.slowHint = E.checkTiming(P.input({ ...setup(), goal: goal() }, pts, st.W, st.H, st.dt / k), st.res); } catch {} }
+  if (!st.res.error && k === 1 && st.view !== 'free') { try { st.slowHint = E.checkTiming(P.input({ ...setup(), goal: goal() }, pts, st.W, st.H, st.dt / k), st.res); } catch {} }
   st.pred = st.res.error ? null : P.predictor(st.res); showResult(); draw();
 }
 let later; const remeasureSoon = () => { clearTimeout(later); later = setTimeout(remeasure, 250); };
@@ -151,10 +154,11 @@ function draw() {
   const c = over.getContext('2d'), k = over.width / st.W, r = over.width / over.getBoundingClientRect().width || 1; c.clearRect(0, 0, over.width, over.height); if (!st.ready) return;
   const X = p => [p[0] * k, p[1] * k], ring = (x, y, R, col, w = 2) => { c.beginPath(); c.arc(x * k, y * k, R, 0, 7); c.lineWidth = (w + 2) * r; c.strokeStyle = '#0009'; c.stroke(); c.lineWidth = w * r; c.strokeStyle = col; c.stroke(); };
   const line = (P, col, w, dash) => { if (P.length < 2) return; c.beginPath(); P.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](...X(p))); c.lineJoin = c.lineCap = 'round'; c.setLineDash([]); c.lineWidth = (w + 2.5) * r; c.strokeStyle = '#0007'; c.stroke(); c.setLineDash((dash || []).map(v => v * r)); c.lineWidth = w * r; c.strokeStyle = col; c.stroke(); c.setLineDash([]); };
-  const s = st.step, K = slow();
+  const s = st.step, K = slow(), M = s === 'track' || s === 'result' ? sway() : null;
+  if (M) c.setTransform(M.a, M.b, -M.b, M.a, M.x * k, M.y * k); // marks are kept as in the kick frame, and move with the picture
   if (st.corners && st.view === 'goal' && s !== 'clip') { const q = st.corners; line([q.bl, q.tl, q.tr, q.br, q.bl], s === 'goal' ? '#fff' : '#ffffffb0', s === 'goal' ? 2 : 1.2);
     if (s === 'goal') Object.values(q).forEach(p => { ring(...p, 11 * r, HOT, 3); c.fillStyle = '#fff'; c.beginPath(); c.arc(p[0] * k, p[1] * k, 2 * r, 0, 7); c.fill(); }); }
-  if (s === 'player' && st.player) { const { head, feet } = st.player; line([head, feet], HOT, 3); ring(...head, 10 * r, '#fff'); ring(...feet, 10 * r, '#fff'); }
+  if (s === 'player' && st.player && !cutOff()) { const { head, feet } = st.player; line([head, feet], HOT, 3); ring(...head, 10 * r, '#fff'); ring(...feet, 10 * r, '#fff'); }
   if (s === 'goal' && st.view === 'side' && st.ref) { line([st.ref.a, st.ref.b], HOT, 3); ring(...st.ref.a, 9 * r, '#fff'); ring(...st.ref.b, 9 * r, '#fff'); }
   if (st.rest && s === 'ball') { ring(st.rest.x, st.rest.y, st.rest.d / 2 * k, HOT, 2.5); c.fillStyle = HOT; c.beginPath(); c.arc(st.rest.x * k, st.rest.y * k, 2 * r, 0, 7); c.fill(); }
   if (s === 'track' || s === 'result') {
@@ -162,7 +166,7 @@ function draw() {
     if (s === 'track') st.pts.forEach(q => { c.fillStyle = q.manual ? '#7fd0ff' : '#fff'; c.beginPath(); c.arc(q.x * k, q.y * k, 2.6 * r, 0, 7); c.fill(); });
     const q = ptNow(); if (q && !st.playing) ring(q.x, q.y, Math.max(9 * r, (q.d || 0) * 0.75 * k), q.manual ? '#7fd0ff' : '#fff', 2);
   }
-  if (st.drag && st.drag.at) loupe(c, st.drag.at, r, k);
+  c.setTransform(1, 0, 0, 1, 0, 0); if (st.drag && st.drag.at) loupe(c, M ? [M.a * st.drag.at[0] - M.b * st.drag.at[1] + M.x, M.b * st.drag.at[0] + M.a * st.drag.at[1] + M.y] : st.drag.at, r, k);
 }
 function loupe(c, p, r, k) { // enlarged view beside the finger
   const R = Math.min(over.width * 0.17, 95 * r), z = Math.max(4 * r, k * 3.5), left = p[0] * k > over.width / 2, cx = left ? R + 8 * r : over.width - R - 8 * r, cy = R + 8 * r, n = R / z;
@@ -170,15 +174,17 @@ function loupe(c, p, r, k) { // enlarged view beside the finger
   c.strokeStyle = HOT; c.lineWidth = 1.5 * r; c.beginPath(); if (st.step === 'ball') c.arc(cx + (st.rest.x - p[0]) * z, cy + (st.rest.y - p[1]) * z, st.rest.d / 2 * z, 0, 7); else { c.moveTo(cx - R, cy); c.lineTo(cx - 5 * r, cy); c.moveTo(cx + 5 * r, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy - R); c.lineTo(cx, cy - 5 * r); c.moveTo(cx, cy + 5 * r); c.lineTo(cx, cy + R); } c.stroke();
   c.restore(); c.beginPath(); c.arc(cx, cy, R, 0, 7); c.strokeStyle = '#fff'; c.lineWidth = 3 * r; c.stroke();
 }
+const sway = () => { if (!st.still) return null; const t = st.now / slow(); let b = st.still[0]; for (const q of st.still) if (Math.abs(q.t - t) < Math.abs(b.t - t)) b = q; return b; };
 const ptNow = () => st.pts.find(q => Math.abs(q.t - st.now) < st.dt * 0.45);
-const at = e => { const b = over.getBoundingClientRect(); return [clamp((e.clientX - b.left) / b.width, 0, 1) * st.W, clamp((e.clientY - b.top) / b.height, 0, 1) * st.H, st.W / b.width]; };
+const at = e => { const b = over.getBoundingClientRect(), x = clamp((e.clientX - b.left) / b.width, 0, 1) * st.W, y = clamp((e.clientY - b.top) / b.height, 0, 1) * st.H, u = st.W / b.width, M = st.step === 'track' ? sway() : null;
+  if (!M) return [x, y, u]; const n = M.a * M.a + M.b * M.b, X = x - M.x, Y = y - M.y; return [(M.a * X + M.b * Y) / n, (M.a * Y - M.b * X) / n, u]; };
 const remember = () => { st.undo.push(JSON.stringify(st.pts)); if (st.undo.length > 60) st.undo.shift(); };
 over.onpointerdown = e => {
   if (!st.ready) return; const [x, y, u] = at(e), s = st.step; stopPlay();
   if (s === 'ball') { const b = st.rest, d = b ? Math.hypot(x - b.x, y - b.y) : 1e9;
     if (b && Math.abs(d - b.d / 2) < Math.min(14 * u, b.d * 0.22 + 5 * u) && d > b.d * 0.3) st.drag = { k: 'size' };
     else { if (!b || d > b.d / 2) { st.rest = guessBall(x, y); st.restT = st.now; } st.drag = { k: 'ball', dx: st.rest.x - x, dy: st.rest.y - y }; } $('ring').value = st.rest.d; st.drag.at = [st.rest.x, st.rest.y]; }
-  else if (s === 'goal' || s === 'player') { const H = s === 'player' ? st.player : st.view === 'side' ? st.ref : st.corners; let b = null, m = 48 * u; for (const k in H) if (k !== 'moved') { const d = Math.hypot(H[k][0] - x, H[k][1] - y); if (d < m) { m = d; b = k; } } if (b) st.drag = { k: 'pt', H, b, dx: H[b][0] - x, dy: H[b][1] - y, at: H[b] }; }
+  else if (s === 'goal' || s === 'player') { const H = s === 'player' ? (cutOff() ? null : st.player) : { side: st.ref, goal: st.corners }[st.view]; let b = null, m = 48 * u; for (const k in H) if (k !== 'moved') { const d = Math.hypot(H[k][0] - x, H[k][1] - y); if (d < m) { m = d; b = k; } } if (b) st.drag = { k: 'pt', H, b, dx: H[b][0] - x, dy: H[b][1] - y, at: H[b] }; }
   else if (s === 'track') { remember(); let q = ptNow(); const near = q && Math.hypot(q.x - x, q.y - y) < 30 * u; if (!q) { q = { t: st.now, x, y, d: 0 }; st.pts.push(q); st.pts.sort((a, b) => a.t - b.t); } if (!near) { q.x = x; q.y = y; } q.manual = true; st.drag = { k: 'track', q, dx: q.x - x, dy: q.y - y, at: [q.x, q.y] }; }
   if (st.drag) { over.setPointerCapture(e.pointerId); e.preventDefault(); draw(); }
 };
@@ -188,7 +194,7 @@ over.onpointermove = e => { const g = st.drag; if (!g) return; const [x, y] = at
   else if (g.k === 'pt') { g.at = g.H[g.b] = [x + g.dx, y + g.dy]; if (g.H.moved) g.H.moved[g.b] = true; }
   else { g.q.x = x + g.dx; g.q.y = y + g.dy; g.at = [g.q.x, g.q.y]; } draw(); };
 over.onpointerup = over.onpointercancel = () => { const g = st.drag; st.drag = null; if (g) { if (g.k === 'track') remeasureSoon(); else { stale(); syncForms(); } draw(); } };
-const stale = () => { st.pts = []; st.res = st.sum = st.pred = st.footInfo = null; st.autoGoal = null; st.goalOk = false; steps(); };
+const stale = () => { st.pts = []; st.still = null; st.res = st.sum = st.pred = st.footInfo = null; st.autoGoal = null; st.goalOk = false; steps(); };
 function guessBall(x, y) { // the patch around the tap that differs from the grass: its centre and size
   const R = Math.round(st.W / 16), s = 2 * R, c = document.createElement('canvas'); c.width = c.height = s; const q = c.getContext('2d'); q.drawImage(video, x - R, y - R, s, s, 0, 0, s, s); const d = q.getImageData(0, 0, s, s).data, miss = { x, y, d: st.W / 32 };
   const edge = [[], [], []]; for (let i = 0; i < s; i += 2) for (const p of [i, (s - 1) * s + i, i * s, i * s + s - 1]) for (let j = 0; j < 3; j++) edge[j].push(d[4 * p + j]);
@@ -207,7 +213,7 @@ const can = k => k === 'clip' || st.ready && (k === 'ball' || k === 'player' && 
 function steps() { document.querySelectorAll('[data-go]').forEach(b => { const k = b.dataset.go; b.disabled = !can(k); k === st.step ? b.setAttribute('aria-current', 'step') : b.removeAttribute('aria-current'); }); $('kick-at').textContent = st.tKick == null ? 'not set' : st.tKick.toFixed(3) + ' s'; document.querySelector('[data-step=ball] [data-next]').disabled = !can('player'); document.querySelector('[data-step=player] [data-next]').disabled = !can('goal'); }
 function go(k) {
   if (!can(k)) return; st.step = k; document.querySelectorAll('[data-step]').forEach(d => d.hidden = d.dataset.step !== k); syncForms(); steps();
-  if (k !== 'clip') hint(HINT[k === 'goal' && st.view === 'side' ? 'ref' : k]);
+  if (k !== 'clip') hint(HINT[k === 'goal' ? { side: 'ref', free: 'free' }[st.view] || k : k === 'player' && cutOff() ? 'free' : k]);
   if (k === 'player' && !st.player) { const b = st.rest, h = b.d * 7.5, x = clamp(b.x + (b.x > st.W / 2 ? 1 : -1) * b.d * 2.5, 30, st.W - 30), y = Math.min(st.H - 10, b.y + b.d / 2); st.player = { head: [x, Math.max(10, y - h)], feet: [x, y], moved: { head: false, feet: false } }; steps(); syncForms(); }
   if (k === 'goal') { if (!st.corners) { const w = st.W, h = st.H; st.corners = { bl: [w * .35, h * .5], br: [w * .65, h * .5], tr: [w * .65, h * .32], tl: [w * .35, h * .32] }; } if (!st.ref) usePlayer(); }
   if ((k === 'ball' || k === 'goal' || k === 'player') && st.tKick != null) seek(st.tKick + st.dt / 2);
@@ -215,7 +221,7 @@ function go(k) {
 }
 document.addEventListener('click', e => { const g = e.target.closest('[data-go]'), n = e.target.closest('[data-next]'); if (g) go(g.dataset.go); if (n) go(STEPS[STEPS.findIndex(s => s[0] === st.step) + 1][0]); });
 document.querySelectorAll('[name=view]').forEach(r => r.onchange = () => { st.view = r.value; syncForms(); if (st.res) stale(); draw(); });
-for (const i of ['record', 'upload']) $(i).onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; st.step = 'clip'; loadPrefs(); $('slow').value = '1'; $('dist').value = ''; $('roll-auto').checked = true; if (await openVideo(f, f.name, null)) { st.view = document.querySelector('[name=view]:checked').value; go('ball'); hint($('hint').textContent && HINT.ball); } };
+for (const i of ['record', 'upload']) $(i).onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; st.step = 'clip'; loadPrefs(); $('slow').value = '1'; $('dist').value = ''; $('roll-auto').checked = true; $('cut-off').checked = false; $('phone-ft').value = ''; if (await openVideo(f, f.name, null)) { st.view = document.querySelector('[name=view]:checked').value; go('ball'); hint($('hint').textContent && HINT.ball); } };
 $('ring').oninput = e => { if (st.rest) { st.rest.d = +e.target.value; stale(); draw(); } };
 $('set-kick').onclick = () => { st.tKick = st.now; stale(); };
 $('find-kick').onclick = async () => {
@@ -240,7 +246,7 @@ $('ref-player').onclick = () => { usePlayer(); stale(); };
 $('ref-ball').onclick = () => { useBall(); stale(); }; $('ref-post').onclick = () => { $('ref-len').value = (goal().h * FT).toFixed(2); const x = st.W * .7; st.ref = { a: [x, st.H * .3], b: [x, st.H * .6] }; stale(); draw(); };
 async function doTrack() {
   $('go-track').disabled = $('retrack').disabled = true;
-  try { st.autoGoal = null; const o = await runTrack(); st.pts = o.pts; st.shadow = o.shadow; if (o.rest) { st.rest = { ...o.rest }; $('ring').value = st.rest.d; } st.autoGoal = o.res.goal || null; st.odds = o.res.goals; st.moved = o.moved; st.undo = []; st.autoN = o.pts.length; remeasure(); busy(); await seek(st.tKick + st.dt / 2); go(st.res.error || Object.values(st.sum).every(q => !q || q.value === null || typeof q === 'number') ? 'track' : 'result'); if (st.footBy !== 'you' && !st.sample && !st.footInfo) await findFoot(); }
+  try { st.autoGoal = null; const o = await runTrack(); st.pts = o.pts; st.still = o.still; st.shadow = o.shadow; if (o.rest) { st.rest = { ...o.rest }; $('ring').value = st.rest.d; } st.autoGoal = o.res.goal || null; st.odds = o.res.goals; st.moved = o.moved; st.undo = []; st.autoN = o.pts.length; remeasure(); busy(); await seek(st.tKick + st.dt / 2); go(st.res.error || Object.values(st.sum).every(q => !q || q.value === null || typeof q === 'number') ? 'track' : 'result'); if (st.footBy !== 'you' && !st.sample && !st.footInfo) await findFoot(); }
   catch (e) { console.error(e); busy(); hint('Tracking stopped on an error. Try again, or use a shorter clip.'); }
   $('go-track').disabled = $('retrack').disabled = false;
 }
@@ -250,11 +256,11 @@ $('prev-pt').onclick = () => ptStep(-1); $('next-pt').onclick = () => ptStep(1);
 $('del-pt').onclick = () => { const q = ptNow(); if (!q) return hint('No point in this frame.'); remember(); st.pts = st.pts.filter(a => a !== q); remeasureSoon(); draw(); };
 $('undo').onclick = () => { const u = st.undo.pop(); if (u) { st.pts = JSON.parse(u); remeasureSoon(); draw(); } };
 document.querySelectorAll('[name=roll]').forEach(r => r.onchange = () => st.pts.length && remeasure()); $('slow').onchange = () => { st.pts.length && remeasure(); };
-for (const i of ['tall-ft', 'tall-in']) $(i).addEventListener('input', () => { syncForms(); steps(); });
-PREF.concat('ref-len', 'dist').forEach(i => $(i).addEventListener('change', () => { st.autoGoal = null; if (i === 'goal-size') st.goalOk = true; syncForms(); steps(); savePrefs(); if (st.pts.length) remeasureSoon(); }));
+for (const i of ['tall-ft', 'tall-in', 'cut-off']) $(i).addEventListener('input', () => { syncForms(); steps(); if (i === 'cut-off') { stale(); draw(); hint(cutOff() ? '' : HINT.player); } });
+PREF.concat('ref-len', 'dist', 'phone-ft').forEach(i => $(i).addEventListener('change', () => { st.autoGoal = null; if (i === 'goal-size') st.goalOk = true; syncForms(); steps(); savePrefs(); if (st.pts.length) remeasureSoon(); }));
 
 /* ---------- result ---------- */
-const WHY = { few: 'Too few tracked points', fit: 'The path doesn’t look like a ball in flight', loose: 'Too uncertain to show', side: 'Can’t be seen from the side', bounce: 'The ball hit the ground first', short: 'The ball didn’t reach the goal', early: 'The ball was lost too early', hidden: 'The player hid the ball at the start', shadow: 'The tracker may have followed the shadow', corners: 'The goal corners don’t fit' };
+const WHY = { few: 'Too few tracked points', fit: 'The path doesn’t look like a ball in flight', loose: 'Too uncertain to show', side: 'Can’t be seen from the side', nogoal: 'No goal in this clip', goalsize: 'Confirm the goal size first', brief: 'The ball wasn’t seen for long enough', player: 'The marks on the player don’t fit', bounce: 'The ball hit the ground first', short: 'The ball didn’t reach the goal', early: 'The ball was lost too early', hidden: 'The player hid the ball at the start', shadow: 'The tracker may have followed the shadow', corners: 'The goal corners don’t fit' };
 const range = q => 1.64 * (q.sd ?? 0), sideWord = v => v < 0 ? 'left' : 'right';
 const ft = v => Math.abs(v).toFixed(1);
 function onTarget(m) { const G = goal(), r = ball().r * FT; return Math.abs(m.across.value) < G.w * FT / 2 - r && m.height.value < G.h * FT - r; }
@@ -264,13 +270,14 @@ function showResult() {
   const curve = q => q.value === null ? no(q) : Math.abs(q.value) < range(q) ? `<dd class="no">No clear curve</dd><p>Less than ${Math.max(.1, range(q)).toFixed(1)} ft</p>` : `<dd>${ft(q.value)}<small>ft ${sideWord(q.value)}</small></dd>${pm(q, 'ft')}`;
   $('stats').innerHTML = row('Speed off the foot', m.speed.value === null ? no(m.speed) : `<dd>${Math.round(m.speed.value)}<small>mph</small></dd><p>Give or take ${Math.max(1, Math.round(range(m.speed)))} mph${m.atGoal ? `. ${Math.round(m.atGoal)} mph at the goal line, after ${m.time.toFixed(2)} s` : ''}</p>`, 'lead')
     + row('Lift angle', m.lift.value === null ? no(m.lift) : m.lift.ground ? '<dd class="no">Stayed on the ground</dd>' : `<dd>${m.lift.value.toFixed(1)}<small>°</small></dd>${pm(m.lift, '°')}`) + row('Curve', curve(m.curve))
-    + row('Height at the goal', m.height.value === null ? no(m.height) : m.height.ground ? '<dd class="no">On the ground</dd>' : `<dd>${ft(m.height.value)}<small>ft</small></dd>${pm(m.height, 'ft')}`) + row('From the middle', m.across.value === null ? no(m.across) : `<dd>${ft(m.across.value)}<small>ft ${sideWord(m.across.value)}</small></dd>${pm(m.across, 'ft')}`);
-  $('track-note').textContent = R.error ? `${st.pts.length} points found, which is not enough to measure the shot. Tap the ball in at least 6 frames of its flight, or check the kick frame and track again.` : `${st.pts.length} points found and ${R.used.length} used. Points after the ball lands or passes the goal are left out.`;
+    + (st.view !== 'goal' ? '' : row('Height at the goal', m.height.value === null ? no(m.height) : m.height.ground ? '<dd class="no">On the ground</dd>' : `<dd>${ft(m.height.value)}<small>ft</small></dd>${pm(m.height, 'ft')}`) + row('From the middle', m.across.value === null ? no(m.across) : `<dd>${ft(m.across.value)}<small>ft ${sideWord(m.across.value)}</small></dd>${pm(m.across, 'ft')}`));
+  $('track-note').textContent = R.error ? `${st.pts.length} points found, which is not enough to measure the shot. Tap the ball in at least ${st.view === 'free' ? 4 : 6} frames of its flight, or check the kick frame and track again.` : `${st.pts.length} points found and ${R.used.length} used. Points after the ball lands, ${st.view === 'goal' ? 'or passes the goal,' : 'or hits something,'} are left out.`;
   const A = [], add = h => A.push(`<div class="alert">${h}</div>`);
   if (st.moved) add('<p><b>The phone seems to have moved.</b> The numbers assume it was still, so they may be well off. Use a tripod and film again.</p>');
   if (st.slowHint) add(`<p><b>This clip looks slowed down about ${st.slowHint} times.</b> The ball falls too slowly for real life, so the speed above is too low.</p><p><button id="fix-slow">Treat it as slowed ${st.slowHint} times</button></p>`);
   if (R.ground && document.querySelector('[name=roll]:checked').value === 'auto') add('<p><b>Read as a shot along the ground.</b> If the ball was in the air, the tracker may have followed its shadow. Check the path.</p><p><button data-go="track">Check the path</button></p>');
   if (!st.gapKnown && !st.sample) add('<p><b>Frame timing could not be read.</b> Speed uses a guess of 30 frames a second.</p>');
+  if (!R.error && st.view === 'free' && m.speed.value !== null && m.lift.value === null && $('phone-ft').value === '') add('<p><b>Want the lift angle?</b> Enter how high the phone was off the ground.</p><p><button data-go="goal">Add the phone’s height</button></p>');
   if (!R.error && st.view === 'goal' && m.dist) {
     const G = goal(), auto = $('goal-size').value === 'auto', name = `${+(G.w * FT).toFixed(1)} × ${+(G.h * FT).toFixed(1)} ft`, yd = v => (v / .9144).toFixed(1), sure = st.odds?.[0]?.p > .9;
     const D = dist() ? `Ball to goal line: ${yd(dist())} yards, as you entered.` : `Ball to goal line: about ${yd(m.dist.value)} yards, give or take ${yd(1.64 * m.dist.sd)}.`;
@@ -292,7 +299,7 @@ function face(list, G) { // the goal seen by the shooter, in feet
 function pictures(m, R) {
   const G = goal(), hit = m.across.value !== null, f = face(hit ? [{ x: m.across.value, y: m.height.value, sx: range(m.across), sy: range(m.height), r: ball().r * FT * 1.15, c: 'var(--hot)' }] : [], G); $('face').setAttribute('viewBox', f[0]); $('face').innerHTML = f[1];
   $('face-cap').textContent = hit ? `Seen by the shooter. ${onTarget(m) ? 'On target.' : 'Off target.'} The shaded area is the likely range.` : 'No placement for this clip.';
-  const box = $('plan').parentElement; box.hidden = st.view === 'side' || m.curve.value === null; $('face').parentElement.hidden = st.view === 'side'; if (box.hidden) return;
+  const box = $('plan').parentElement; box.hidden = st.view !== 'goal' || m.curve.value === null; $('face').parentElement.hidden = st.view !== 'goal'; if (box.hidden) return;
   const s = E.shotOf(R.p, R.ground, R.R), F = E.fly(s, 3.5), T = R.val[6], D = -s.p[1], L = []; for (let i = 0; i <= 30; i++) { const a = F.at(T * i / 30); L.push([a[0], -a[1]]); }
   const k = s.v[0] / s.v[1], end = [s.p[0] + D * k, 0], gw = G.w, x0 = Math.min(-1, s.p[0] - .6, end[0] - .6), x1 = Math.max(gw + 1, s.p[0] + .6, end[0] + .6), W = 100, z = W / (x1 - x0), zy = 92 / D, X = p => `${((p[0] - x0) * z).toFixed(1)} ${(10 + p[1] * zy).toFixed(1)}`;
   $('plan').setAttribute('viewBox', '0 0 100 108'); $('plan').innerHTML = `<rect width="100" height="108" fill="var(--soft)"/><path d="M${X([0, 0])}H${(gw - x0) * z}" stroke="var(--ink)" stroke-width="2.4"/><path d="M${X([s.p[0], D])}L${X(end)}" stroke="var(--mute)" stroke-width="1" stroke-dasharray="3 2.5"/><path d="M${L.map(X).join('L')}" fill="none" stroke="var(--hot)" stroke-width="2"/><circle cx="${X(L[0]).split(' ')[0]}" cy="${X(L[0]).split(' ')[1]}" r="2.6" fill="var(--ink)"/>`;
@@ -318,7 +325,7 @@ async function openStore() {
 async function saveShot(r) { const { id, ...doc } = r; store.rows = [...store.rows.filter(a => a.id !== id), r]; local.set(store.rows); renderShots(); if (store.col) { try { await store.col.doc(id).set(doc); local.set(store.rows.map(a => a.id === id ? { ...a, synced: true } : a)); return 'account'; } catch {} } return 'browser'; }
 $('save').onclick = async () => {
   const m = st.sum, v = q => q.value === null ? null : { v: +q.value.toFixed(2), sd: q.sd == null ? null : +q.sd.toFixed(2) }, G = goal(); $('save').disabled = true;
-  const where = await saveShot({ id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind: 'shot', at: Date.now(), name: st.name.slice(0, 80), foot: st.foot, footBy: st.footBy, footConfidence: st.footInfo?.confidence ?? null, view: st.view, ballSize: $('ball-size').value, goal: { w: +(G.w * FT).toFixed(2), h: +(G.h * FT).toFixed(2) }, distYd: m.dist ? +((dist() ?? m.dist.value) / .9144).toFixed(1) : null, heightIn: +(tall() / .0254).toFixed(1), speed: v(m.speed), lift: v(m.lift), curve: v(m.curve), across: v(m.across), height: v(m.height), onTarget: m.across.value === null ? null : onTarget(m) });
+  const where = await saveShot({ id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind: 'shot', at: Date.now(), name: st.name.slice(0, 80), foot: st.foot, footBy: st.footBy, footConfidence: st.footInfo?.confidence ?? null, view: st.view, ballSize: $('ball-size').value, goal: st.view === 'goal' ? { w: +(G.w * FT).toFixed(2), h: +(G.h * FT).toFixed(2) } : null, distYd: m.dist ? +((dist() ?? m.dist.value) / .9144).toFixed(1) : null, heightIn: +(tall() / .0254).toFixed(1), speed: v(m.speed), lift: v(m.lift), curve: v(m.curve), across: v(m.across), height: v(m.height), onTarget: m.across.value === null ? null : onTarget(m) });
   $('save-note').textContent = where === 'account' ? 'Saved. See it under My shots.' : 'Saved in this browser. See it under My shots.';
 };
 const avg = (L, f) => { const a = L.map(f).filter(x => x != null); return a.length ? a.reduce((s, x) => s + x, 0) / a.length : null; };
@@ -347,7 +354,7 @@ async function loadSample(id) {
     const [j, b] = await Promise.all([fetch(`samples/${id}.json`).then(r => r.json()), fetch(`samples/${id}.mp4`).then(r => { if (!r.ok) throw 0; return r.blob(); })]), s = j.setup;
     if (!await openVideo(new Blob([b], { type: 'video/mp4' }), j.name, j)) return;
     st.view = s.view; $('view-' + s.view).checked = true; $('ball-size').value = s.ballSize; $('dist-unit').value = '0.9144'; $('dist').value = ''; st.player = { ...JSON.parse(JSON.stringify(s.player)), moved: { head: true, feet: true } }; { const n = s.player.heightM / .0254, f = Math.floor(n / 12); $('tall-ft').value = f; $('tall-in').value = Math.round((n - f * 12) * 2) / 2; } $('slow').value = '1'; $('roll-auto').checked = true;
-    $('goal-size').value = 'auto'; st.rest = { ...s.rest }; $('ring').value = s.rest.d; st.restT = 0; st.tKick = s.kickT; st.corners = s.view === 'goal' ? JSON.parse(JSON.stringify(s.corners)) : null; if (s.view === 'side') usePlayer();
+    const known = GOALS.findIndex(g => Math.abs(g[1] - j.known.goal?.[0]) < .1); $('goal-size').value = s.view === 'goal' && known >= 0 ? String(known) : 'auto'; st.rest = { ...s.rest }; $('ring').value = s.rest.d; st.restT = 0; st.tKick = s.kickT; st.corners = s.view === 'goal' ? JSON.parse(JSON.stringify(s.corners)) : null; if (s.view === 'side') usePlayer();
     st.pts = j.points.map(q => ({ ...q })); st.gapKnown = true; st.foot = j.known.foot; st.footBy = 'sample'; busy('Measuring'); await new Promise(r => setTimeout(r, 30)); remeasure(); go('result'); await seek(st.tKick + .25); busy(); hint('Sample: ' + j.name.toLowerCase() + '. Press Play, or open Clip to use your own.');
   } catch (e) { console.error(e); busy(); hint('The sample could not load. You can still record or upload a clip.'); go('clip'); }
 }

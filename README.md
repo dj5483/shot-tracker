@@ -22,11 +22,16 @@ Saved shots go to the browser's local storage, or to the viewer's private storag
 
 A clip filmed from the side gives speed and lift only.
 
+With no goal in view, the ball is the scale. Its size at rest and how fast it shrinks give the speed. The phone's height off the ground makes the lift angle surer, and curve shows only when the ball is seen for long enough. There is no placement. `tracker.js` also steadies clips from a hand-held phone before tracking.
+
+If the goal size is worked out and not certain, curve and placement stay hidden until the person confirms the size.
+
 ## Tests
 
 - `node test/montecarlo.js 25`: simulated shots with the goal size and distance known.
 - `node test/height.js 20 1`: simulated shots with only the player's height and ball size known.
-- `node test/clips.js FOLDER tapped`: drawn clips with known values (needs ffmpeg).
+- `node test/free.js 40`: simulated shots with no goal in view.
+- `node test/clips.js FOLDER tapped`: drawn clips with known values (needs ffmpeg). `VIEW=free PHONE=1` measures them as if there were no goal.
 - `node tools/measure-clip.js clip.mp4 setup.json`: measures one clip without the page.
 
 All accuracy tests of speed, lift, curve and placement so far use simulated or computer-drawn shots, not real footage.
