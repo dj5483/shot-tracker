@@ -11,7 +11,9 @@
     return { view: set.view, ball: set.ball, W, H, goal: set.goal, corners: set.corners, rest: set.rest, dist: set.dist ?? null, phone: set.phone, distSd: set.distSd || 0.3, player: set.player,
       tKick: set.tKick, roll: set.roll || 'auto', ref: set.ref, sizeSd: set.sizeSd, pts, frame };
   }
-  const FT = 0.3048, GOALS = [[24, 8], [21, 7], [18.5, 6.5], [12, 6], [9.84, 6.56]].map(([w, h]) => ({ w: w * FT, h: h * FT }));
+  // the page lists these same sizes, so a size a person can pick is also one the app can work out
+  const FT = 0.3048, SIZES = [['Full size, 24 × 8 ft', 24, 8], ['Youth 11 v 11, 21 × 7 ft', 21, 7], ['Youth 9 v 9, 18.5 × 6.5 ft', 18.5, 6.5], ['Small, 12 × 6 ft', 12, 6], ['Futsal, 9.8 × 6.6 ft', 9.84, 6.56], ['Training net, 7 × 7 ft', 7, 7]], GOALS = SIZES.map(([, w, h]) => ({ w: w * FT, h: h * FT }));
+  const likeliest = (set, W, H, frame) => GOALS.map(goal => [E.fitCamera(input({ ...set, goal }, [], W, H, frame)).cost, goal]).sort((a, b) => a[0] - b[0])[0][1]; // from the marks alone, before the ball is tracked
   /* Measures with the goal size given, or tries the standard sizes when set.goal is empty. */
   function measure(set, pts, W, H, frame) { const r = weigh(set, pts, W, H, frame); r.kicked = set.tKick + 2 * frame; r.slack = Math.max(0, 1.5 * frame - 0.025); return r; }
   function weigh(set, pts, W, H, frame) {
@@ -30,17 +32,18 @@
       // the outline can miss a shaded side, so it only corrects a tap that it nearly agrees with
       const near = Math.abs(m.d / rest.d - 1) < 0.06 && Math.hypot(m.x - rest.x, m.y - rest.y) < 0.06 * rest.d; if (near) for (const k of ['x', 'y', 'd']) m[k] = (m[k] + rest[k]) / 2; else Object.assign(m, rest);
       Object.assign(rest, m); set = { ...set, rest: { x: m.x / s, y: m.y / s, d: m.d / s } }; }
+    const first = set.view === 'goal' && (set.goal || likeliest(set, W, H, frame));
     let dEnd = rest.d * (set.view === 'free' ? 0.3 : 0.8);
     if (set.view === 'goal') {
       const c = set.corners, gw = Math.hypot(c.br[0] - c.bl[0], c.br[1] - c.bl[1]) * s, gh = (Math.hypot(c.tl[0] - c.bl[0], c.tl[1] - c.bl[1]) + Math.hypot(c.tr[0] - c.br[0], c.tr[1] - c.br[1])) / 2 * s;
-      const G = set.goal || GOALS[0]; dEnd = Math.min(rest.d, 0.8 * 2 * set.ball.r * Math.max(gw / G.w, gh / G.h));
+      const G = first; dEnd = Math.min(rest.d, 0.8 * 2 * set.ball.r * Math.max(gw / G.w, gh / G.h));
     }
     const o = T.track({ frames, w, h, rest, kick: set.tKick, dEnd, ballR: set.ball.r, frameDt: frame, free: set.view !== 'side', both: set.view === 'goal' }); // a steadied picture leaves specks behind, so there too the flight fit picks among several paths
     set = { ...set, sizeSd: o.gauge ? 0.05 : 0.12 }; // with the ball hidden before the kick, its size could not be checked against the ring
     const FEW = set.view === 'free' ? 4 : 6, up = q => ({ t: q.t, x: q.x / s, y: q.y / s, d: (set.view === 'free' ? q.wide : q.d) / s, wide: q.wide / s, flat: q.flat });
     let pts = o.pts.map(up), res = pts.length >= FEW ? measure(set, pts, W, H, frame) : { error: 'few' };
     if (o.alts) { // fit a flight to each likely path and keep the one that flies most like a ball kicked from its spot
-      let top = -Infinity; for (const l of o.alts) { const q = l.map(up), r = measure(set.view === 'goal' && !set.goal ? { ...set, goal: GOALS[0], roll: 'air' } : set, q, W, H, frame); if (r.error || r.val[0] > 45) continue; // nobody kicks a ball at 100 mph
+      let top = -Infinity; for (const l of o.alts) { const q = l.map(up), r = measure(set.view === 'goal' && !set.goal ? { ...set, goal: first, roll: 'air' } : set, q, W, H, frame); if (r.error || r.val[0] > 45) continue; // nobody kicks a ball at 100 mph
         const late = r.used[0].t - r.t0, a = r.used[0], b = r.used[r.used.length - 1], gone = Math.hypot(b.x - a.x, b.y - a.y) / set.rest.d;
         if (gone < 1) continue; // something that stays put is not the ball
         const holes = (b.t - a.t) / frame + 1 - r.used.length, v = 0.5 * Math.min(12, r.used.length) - 2.5 * (r.chi - 1) - 2 * l.dark - 12 * Math.max(0, late - 0.07) - 0.4 * holes; if (v > top) { top = v; pts = q; res = r; } }
@@ -97,6 +100,6 @@
       curve: block ? no(block) : ok(v[2], sd[2], LIMIT.curve, E.FT, 'loose'), across: block ? no(block) : ok(v[3] - goalW / 2, sd[3], LIMIT.across, E.FT, 'loose'),
       height: block ? no(block) : res.ground ? { value: v[4] * E.FT, sd: null, ground: true } : ok(v[4], sd[4], LIMIT.height, E.FT, 'loose'), dist: { value: v[8], sd: sd[8] }, atGoal: block ? null : v[5] * E.MPH, time: block ? null : v[6], seen };
   }
-  const api = { GOALS, measure, input, trackClip, predictor, summary, LIMIT };
+  const api = { SIZES, GOALS, measure, input, trackClip, predictor, summary, LIMIT };
   if (node) module.exports = api; else root.Pipeline = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -3,7 +3,7 @@ const E = Engine, P = Pipeline, $ = id => document.getElementById(id), css = (n,
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const video = $('video'), over = $('over'), HOT = '#ff5a1f', FT = 3.28084;
 const STEPS = [['clip', 'Clip'], ['ball', 'Ball'], ['player', 'Player'], ['goal', 'Goal'], ['track', 'Path'], ['result', 'Result']];
-const GOALS = [['Full size, 24 × 8 ft', 24, 8], ['Youth 11 v 11, 21 × 7 ft', 21, 7], ['Youth 9 v 9, 18.5 × 6.5 ft', 18.5, 6.5], ['Small, 12 × 6 ft', 12, 6], ['Futsal, 9.8 × 6.6 ft', 9.84, 6.56], ['Training net, 7 × 7 ft', 7, 7]];
+const GOALS = Pipeline.SIZES;
 const CIRC = { 5: '27 to 28 in around', 4: '25 to 26 in around', 3: '23 to 24 in around', 2: '20 to 22 in around', 1: '17 to 19 in around' };
 const HINT = { clip: '', ball: 'Tap the ball while it is still. Drag the ring edge to resize it.', player: 'Drag the markers to the top of the head and the ground under the feet.', goal: 'Drag the four markers to the inside corners of the goal.', ref: 'Drag the two ends onto a length you know.', free: '', track: 'Tap the ball to set its place in this frame.', result: '' };
 const batch = { on: false, items: [], open: null, busy: false, stop: false, refs: [] };
@@ -317,10 +317,10 @@ function showResult() {
   if (R.ground && document.querySelector('[name=roll]:checked').value === 'auto') add('<p><b>Read as a shot along the ground.</b> If the ball was in the air, the tracker may have followed its shadow. Check the path.</p><p><button data-go="track">Check the path</button></p>');
   if (!st.gapKnown && !st.sample) add('<p><b>Frame timing could not be read.</b> Speed uses a guess of 30 frames a second.</p>');
   if (!R.error && st.view === 'free' && m.speed.value !== null && m.lift.value === null && $('phone-ft').value === '') add('<p><b>Want the lift angle?</b> Enter how high the phone was off the ground.</p><p><button data-go="goal">Add the phone’s height</button></p>');
-  if (!R.error && st.view === 'goal' && m.dist) {
+  if (!R.error && st.view === 'goal' && (m.dist || m.speed.value === null)) { // with no speed, a wrong goal size is the first thing to check
     const G = goal(), auto = $('goal-size').value === 'auto', name = `${+(G.w * FT).toFixed(1)} × ${+(G.h * FT).toFixed(1)} ft`, yd = v => (v / .9144).toFixed(1), sure = st.odds?.[0]?.p > .9;
-    const D = dist() ? `Ball to goal line: ${yd(dist())} yards, as you entered.` : `Ball to goal line: about ${yd(m.dist.value)} yards, give or take ${yd(1.64 * m.dist.sd)}.`;
-    add(auto ? `<p><b>Is the goal ${name}?</b> That is the ${sure ? 'best' : 'closest'} match to the player’s height and the ball${sure ? '' : ', but it is not certain'}. Every number here depends on it.</p><p>${D}</p><p class="row"><button id="goal-yes">Yes, ${name}</button><select id="goal-pick" aria-label="Choose another goal size"><option value="">No, it’s…</option>${GOALS.map((g, i) => Math.abs(g[1] / FT - G.w) < .02 ? '' : `<option value="${i}">${g[0]}</option>`).join('')}<option value="custom">Other, enter it</option></select></p>` : `<p>Goal: ${name}. ${D}</p>`);
+    const D = !m.dist ? '' : dist() ? `Ball to goal line: ${yd(dist())} yards, as you entered.` : `Ball to goal line: about ${yd(m.dist.value)} yards, give or take ${yd(1.64 * m.dist.sd)}.`;
+    add(auto ? `<p><b>Is the goal ${name}?</b> That is the ${sure ? 'best' : 'closest'} match to the player’s height and the ball${sure ? '' : ', but it is not certain'}. ${m.dist ? 'Every number here depends on it.' : 'A wrong size can hide the speed.'}</p>${D && `<p>${D}</p>`}<p class="row"><button id="goal-yes">Yes, ${name}</button><select id="goal-pick" aria-label="Choose another goal size"><option value="">No, it’s…</option>${GOALS.map((g, i) => Math.abs(g[1] / FT - G.w) < .02 ? '' : `<option value="${i}">${g[0]}</option>`).join('')}<option value="custom">Other, enter it</option></select></p>` : `<p>Goal: ${name}. ${D}</p>`);
   }
   $('alerts').innerHTML = A.join('');
   const setGoal = v => { $('goal-size').value = v; st.goalOk = true; syncForms(); savePrefs(); if (v === 'custom') go('goal'); else { busy('Measuring'); setTimeout(() => { remeasure(); busy(); }, 30); } };
