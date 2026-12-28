@@ -127,7 +127,7 @@
       if (o.free && s.len >= 4) many.push({ v, s });
     }
     if (!best) return [];
-    const list = b => { const out = []; for (let p = b.s.pts; p; p = p.prev) out.push({ t: L[p.i].t, x: p.c.x, y: p.c.y, d: p.c.d, wide: p.c.wide, i: p.i, c: p.c }); out.score = b.v; return out.reverse(); };
+    const list = b => { const out = []; for (let p = b.s.pts; p; p = p.prev) out.push({ t: L[p.i].t, x: p.c.x, y: p.c.y, d: p.c.d, wide: p.c.wide, i: p.i, c: p.c }); out.score = b.v; out.dark = out.reduce((s, q) => s + shadowy(q.c), 0) / out.length; return out.reverse(); };
     const out = list(best);
     if (o.free) { // hand back the best few different paths, for the flight fit to judge
       many.sort((a, b) => b.v - a.v); const alts = [], sets = [];
@@ -164,38 +164,53 @@
   }
 
   /* Undo the drift of a hand-held phone. Well-marked patches of the frame at the kick are found again
-     in every other frame, and each frame is moved, turned and scaled to match. Players and the ball
-     move their patches differently from the rest, and such patches are dropped.
-     Returns one {a, b, x, y} per frame, or null when the phone was still: a point p of the kick frame
-     sits at (a px - b py + x, b px + a py + y) in that frame. */
+     in every other frame, and the turn of the phone (with a little zoom, for a small step toward or away
+     from the scene) that best explains them is undone. Players and the ball move their patches
+     differently from the rest, and such patches are dropped.
+     Returns one 3 by 3 matrix per frame, or null when the phone was still: it takes a point of the kick
+     frame to its place in that frame. */
+  const move = (M, x, y) => { const z = M[6] * x + M[7] * y + M[8]; return [(M[0] * x + M[1] * y + M[2]) / z, (M[3] * x + M[4] * y + M[5]) / z]; };
+  function turned(q, w, h) { // q = yaw, pitch, roll, log zoom; the lens is taken as a usual phone lens
+    const f = 0.75 * Math.max(w, h), g = f * Math.exp(q[3]), X = w / 2, Y = h / 2, [ca, sa, cb, sb, cc, sc] = [Math.cos(q[0]), Math.sin(q[0]), Math.cos(q[1]), Math.sin(q[1]), Math.cos(q[2]), Math.sin(q[2])];
+    const A = [ca, 0, sa, sa * sb, cb, -ca * sb, -sa * cb, sb, ca * cb], R = [cc * A[0] - sc * A[3], cc * A[1] - sc * A[4], cc * A[2] - sc * A[5], sc * A[0] + cc * A[3], sc * A[1] + cc * A[4], sc * A[2] + cc * A[5], A[6], A[7], A[8]];
+    const L = [0, 1, 2].map(k => g * R[k] + X * R[6 + k]).concat([0, 1, 2].map(k => g * R[3 + k] + Y * R[6 + k]), R.slice(6)), M = []; // K R, then times the inverse of the first K
+    for (let r = 0; r < 3; r++) { const a = L[3 * r] / f, b = L[3 * r + 1] / f; M.push(a, b, L[3 * r + 2] - a * X - b * Y); }
+    return M;
+  }
+  function solve4(A, b) { const M = A.map((r, i) => [...r, b[i]]), n = b.length; for (let c = 0; c < n; c++) { let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r; [M[c], M[p]] = [M[p], M[c]]; if (Math.abs(M[c][c]) < 1e-12) return null; for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; } } return M.map((r, i) => r[n] / r[i]); }
   function steady(frames, w, h, k0) {
-    const ref = frames[k0].g, S = spotsOf(ref, w, h, 14, 9, 36); if (S.length < 8) return null;
-    const r = 12, out = frames.map(() => ({ a: 1, b: 0, x: 0, y: 0 })), at = (T, p) => [T.a * p.x - T.b * p.y + T.x, T.b * p.x + T.a * p.y + T.y];
+    const ref = frames[k0].g, S = spotsOf(ref, w, h, 14, 9, 48); if (S.length < 8) return null;
+    const r = 12, Q = frames.map(() => [0, 0, 0, 0]);
     const find = (g, p, X, Y, s) => { // block match around the expected place, then a fraction of a pixel by least squares
       X = Math.round(X); Y = Math.round(Y); if (X < r + s + 2 || Y < r + s + 2 || X > w - r - s - 3 || Y > h - r - s - 3) return null;
       let best = Infinity, bx = 0, by = 0; for (let v = -s; v <= s; v++) for (let u = -s; u <= s; u++) { let e = 0; for (let j = -r; j <= r && e < best; j += 3) for (let i = -r; i <= r; i += 3) e += Math.abs(ref[(p.y + j) * w + p.x + i] - g[(Y + v + j) * w + X + u + i]); if (e < best) { best = e; bx = u; by = v; } }
-      let A = 0, B = 0, C = 0, P = 0, Q = 0; X += bx; Y += by; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) { const q = (Y + j) * w + X + i, gx = (g[q + 1] - g[q - 1]) / 2, gy = (g[q + w] - g[q - w]) / 2, d = ref[(p.y + j) * w + p.x + i] - g[q]; A += gx * gx; B += gx * gy; C += gy * gy; P += gx * d; Q += gy * d; }
-      const D = A * C - B * B; if (D < 1) return null; const c = v => Math.max(-0.7, Math.min(0.7, v)); return [X + c((C * P - B * Q) / D), Y + c((A * Q - B * P) / D)];
+      let A = 0, B = 0, C = 0, P = 0, R = 0; X += bx; Y += by; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) { const q = (Y + j) * w + X + i, gx = (g[q + 1] - g[q - 1]) / 2, gy = (g[q + w] - g[q - w]) / 2, d = ref[(p.y + j) * w + p.x + i] - g[q]; A += gx * gx; B += gx * gy; C += gy * gy; P += gx * d; R += gy * d; }
+      const D = A * C - B * B; if (D < 1) return null; const c = v => Math.max(-0.7, Math.min(0.7, v)); return [X + c((C * P - B * R) / D), Y + c((A * R - B * P) / D)];
     };
-    const fit = M => { // similarity by least squares, dropping the worst patches a few times
-      let U = M; for (let n = 0; ; n++) {
-        const m = U.length; let px = 0, py = 0, qx = 0, qy = 0; for (const [p, q] of U) { px += p.x / m; py += p.y / m; qx += q[0] / m; qy += q[1] / m; }
-        let s = 0, a = 0, b = 0; for (const [p, q] of U) { const u = p.x - px, v = p.y - py, X = q[0] - qx, Y = q[1] - qy; s += u * u + v * v; a += u * X + v * Y; b += u * Y - v * X; } a /= s; b /= s;
-        const T = { a, b, x: qx - a * px + b * py, y: qy - b * px - a * py }; const off = M.map(([p, q]) => { const z = at(T, p); return Math.hypot(z[0] - q[0], z[1] - q[1]); }), mid = off.slice().sort((x, y) => x - y)[M.length >> 1];
-        T.off = mid; if (n === 6) return T; const lim = Math.max(0.6, 2.2 * mid), K = M.filter((_, i) => off[i] <= lim); if (K.length < 6) return T; U = K;
+    const step = [1e-5, 1e-5, 1e-5, 1e-5], hold = [0, 0, 400, 2500]; // turns about the lens and zoom are small
+    const fit = (q0, L) => { let q = q0.slice(), U = L;
+      const off = q => { const M = turned(q, w, h); return ([p, z]) => { const a = move(M, p.x, p.y); return [a[0] - z[0], a[1] - z[1]]; }; };
+      for (let n = 0; n < 8; n++) {
+        const A = step.map((_, i) => step.map((_, j) => i === j ? hold[i] : 0)), b = q.map((v, i) => -hold[i] * v), f0 = off(q), F = step.map((d, i) => { const p = q.slice(); p[i] += d; return off(p); });
+        for (const e of U) { const o = f0(e), J = F.map((f, i) => { const v = f(e); return [(v[0] - o[0]) / step[i], (v[1] - o[1]) / step[i]]; }); for (let i = 0; i < 4; i++) { b[i] -= J[i][0] * o[0] + J[i][1] * o[1]; for (let j = 0; j < 4; j++) A[i][j] += J[i][0] * J[j][0] + J[i][1] * J[j][1]; } }
+        const d = solve4(A, b); if (!d) break; q = q.map((v, i) => v + d[i]);
+        const f = off(q), E = L.map(e => Math.hypot(...f(e))), mid = E.slice().sort((x, y) => x - y)[L.length >> 1], K = L.filter((_, i) => E[i] <= Math.max(0.5, 2.2 * mid)); q.off = mid; if (K.length >= 6) U = K;
       }
-    };
-    for (const dir of [1, -1]) { let T = out[k0], V = null; for (let i = k0 + dir; i >= 0 && i < frames.length; i += dir) { const g = frames[i].g, M = [], s = i === k0 + dir ? 8 : 5; for (const p of S) { const z = at(T, p), q = find(g, p, z[0] + (V ? V[0] : 0), z[1] + (V ? V[1] : 0), s); if (q) M.push([p, q]); } if (M.length >= 6) { const N = fit(M); if (N.off < 3 && Math.abs(N.a - 1) < 0.15 && Math.abs(N.b) < 0.2) { V = [N.x - T.x, N.y - T.y].map(v => Math.max(-6, Math.min(6, v))); if (Math.abs(N.a - T.a) + Math.abs(N.b - T.b) > 0.004) V = null; T = N; } } out[i] = T; } }
-    const far = Math.max(...out.map(T => Math.max(...[[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => { const z = at(T, { x, y }); return Math.hypot(z[0] - x, z[1] - y); }))));
-    out.far = far; return far < 1.2 ? null : out;
+      return q; };
+    for (const dir of [1, -1]) { let q = Q[k0], was = q; for (let i = k0 + dir; i >= 0 && i < frames.length; i += dir) {
+      const g = frames[i].g, M = turned(q.map((v, k) => k < 2 ? 2 * v - was[k] : v), w, h), L = [], s = i === k0 + dir ? 8 : 5; for (const p of S) { const e = move(M, p.x, p.y), z = find(g, p, e[0], e[1], s); if (z) L.push([p, z]); }
+      let n = q; if (L.length >= 6) { const f = fit(q, L); if (f.off < 3 && Math.abs(f[2]) < 0.2 && Math.abs(f[3]) < 0.15) n = f; } was = n === q ? q : was === q && i === k0 + dir ? n : q; q = n; Q[i] = q; } }
+    const out = Q.map(q => turned(q, w, h)); out.off = Q.map(q => q.off || 0);
+    out.far = Math.max(...out.map(M => Math.max(...[[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => { const z = move(M, x, y); return Math.hypot(z[0] - x, z[1] - y); }))));
+    return out.far < 1.2 ? null : out;
   }
   function spotsOf(g, w, h, nx, ny, most) { // patches with detail in both directions, spread over the picture
     const r = 12, L = []; for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const x = Math.round((i + 0.5) * w / nx), y = Math.round((j + 0.5) * h / ny); if (x < r + 2 || y < r + 2 || x > w - r - 3 || y > h - r - 3) continue;
       let A = 0, B = 0, C = 0; for (let v = -r; v <= r; v += 2) for (let u = -r; u <= r; u += 2) { const p = (y + v) * w + x + u, gx = g[p + 1] - g[p - 1], gy = g[p + w] - g[p - w]; A += gx * gx; B += gx * gy; C += gy * gy; } L.push({ x, y, q: (A + C) / 2 - Math.hypot((A - C) / 2, B) }); }
     return L.sort((p, q) => q.q - p.q).slice(0, most).filter(p => p.q > 169 * 4);
   }
-  function warp(g, T, w, h, ref) { // the frame as it would look from where the phone was at the kick
-    const o = new Uint8Array(w * h); for (let y = 0, p = 0; y < h; y++) { let X = -T.b * y + T.x, Y = T.a * y + T.y; for (let x = 0; x < w; x++, p++, X += T.a, Y += T.b) { const i = Math.floor(X), j = Math.floor(Y); if (i < 0 || j < 0 || i >= w - 1 || j >= h - 1) { o[p] = ref[p]; continue; } const u = X - i, v = Y - j, q = j * w + i; o[p] = (g[q] * (1 - u) + g[q + 1] * u) * (1 - v) + (g[q + w] * (1 - u) + g[q + w + 1] * u) * v + 0.5; } }
+  function warp(g, M, w, h, ref) { // the frame as it would look from where the phone was at the kick
+    const o = new Uint8Array(w * h); for (let y = 0, p = 0; y < h; y++) { let a = M[1] * y + M[2], b = M[4] * y + M[5], z = M[7] * y + M[8]; for (let x = 0; x < w; x++, p++, a += M[0], b += M[3], z += M[6]) { const X = a / z, Y = b / z, i = Math.floor(X), j = Math.floor(Y); if (i < 0 || j < 0 || i >= w - 1 || j >= h - 1) { o[p] = ref[p]; continue; } const u = X - i, v = Y - j, q = j * w + i; o[p] = (g[q] * (1 - u) + g[q + 1] * u) * (1 - v) + (g[q + w] * (1 - u) + g[q + w + 1] * u) * v + 0.5; } }
     return o;
   }
 
@@ -251,6 +266,6 @@
     return Math.abs(d / rest.d - 1) < 0.2 && Math.hypot(x - rest.x, y - rest.y) < 0.2 * rest.d && Math.abs(tall / d - 1) < 0.15 ? { x, y, d } : null;
   }
 
-  const api = { outline, plane, pickPlane, background, blobs, track, refine, shift, wander, steady, warp };
+  const api = { outline, plane, pickPlane, background, blobs, track, refine, shift, wander, steady, warp, move };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Tracker = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -152,10 +152,9 @@ $('find-foot').onclick = () => { st.footBy = null; findFoot(); };
 /* ---------- drawing over the video ---------- */
 function draw() {
   const c = over.getContext('2d'), k = over.width / st.W, r = over.width / over.getBoundingClientRect().width || 1; c.clearRect(0, 0, over.width, over.height); if (!st.ready) return;
-  const X = p => [p[0] * k, p[1] * k], ring = (x, y, R, col, w = 2) => { c.beginPath(); c.arc(x * k, y * k, R, 0, 7); c.lineWidth = (w + 2) * r; c.strokeStyle = '#0009'; c.stroke(); c.lineWidth = w * r; c.strokeStyle = col; c.stroke(); };
+  const X = p => { p = here(p); return [p[0] * k, p[1] * k]; }, ring = (x, y, R, col, w = 2) => { [x, y] = here([x, y]); c.beginPath(); c.arc(x * k, y * k, R, 0, 7); c.lineWidth = (w + 2) * r; c.strokeStyle = '#0009'; c.stroke(); c.lineWidth = w * r; c.strokeStyle = col; c.stroke(); };
   const line = (P, col, w, dash) => { if (P.length < 2) return; c.beginPath(); P.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](...X(p))); c.lineJoin = c.lineCap = 'round'; c.setLineDash([]); c.lineWidth = (w + 2.5) * r; c.strokeStyle = '#0007'; c.stroke(); c.setLineDash((dash || []).map(v => v * r)); c.lineWidth = w * r; c.strokeStyle = col; c.stroke(); c.setLineDash([]); };
-  const s = st.step, K = slow(), M = s === 'track' || s === 'result' ? sway() : null;
-  if (M) c.setTransform(M.a, M.b, -M.b, M.a, M.x * k, M.y * k); // marks are kept as in the kick frame, and move with the picture
+  const s = st.step, K = slow(), M = s === 'track' || s === 'result' ? sway() : null, here = p => M ? Tracker.move(M, p[0], p[1]) : p; // marks are kept as in the kick frame, and move with the picture
   if (st.corners && st.view === 'goal' && s !== 'clip') { const q = st.corners; line([q.bl, q.tl, q.tr, q.br, q.bl], s === 'goal' ? '#fff' : '#ffffffb0', s === 'goal' ? 2 : 1.2);
     if (s === 'goal') Object.values(q).forEach(p => { ring(...p, 11 * r, HOT, 3); c.fillStyle = '#fff'; c.beginPath(); c.arc(p[0] * k, p[1] * k, 2 * r, 0, 7); c.fill(); }); }
   if (s === 'player' && st.player && !cutOff()) { const { head, feet } = st.player; line([head, feet], HOT, 3); ring(...head, 10 * r, '#fff'); ring(...feet, 10 * r, '#fff'); }
@@ -163,10 +162,10 @@ function draw() {
   if (st.rest && s === 'ball') { ring(st.rest.x, st.rest.y, st.rest.d / 2 * k, HOT, 2.5); c.fillStyle = HOT; c.beginPath(); c.arc(st.rest.x * k, st.rest.y * k, 2 * r, 0, 7); c.fill(); }
   if (s === 'track' || s === 'result') {
     if (st.pred) { const t0 = st.res.t0, t1 = st.res.view === 'goal' && st.res.reaches ? t0 + st.res.val[6] : st.res.lastT, L = [], upto = st.playing ? Math.min(t1, st.now / K) : t1; for (let i = 0; i <= 60; i++) { const q = st.pred(t0 + (t1 - t0) * i / 60); if (t0 + (t1 - t0) * i / 60 <= upto + 1e-6) L.push([q.x, q.y]); } line(L, HOT, 4); if (L.length === 61 && st.res.reaches) ring(...L[60], 7 * r, '#fff', 2.5); }
-    if (s === 'track') st.pts.forEach(q => { c.fillStyle = q.manual ? '#7fd0ff' : '#fff'; c.beginPath(); c.arc(q.x * k, q.y * k, 2.6 * r, 0, 7); c.fill(); });
+    if (s === 'track') st.pts.forEach(q => { c.fillStyle = q.manual ? '#7fd0ff' : '#fff'; c.beginPath(); c.arc(...X([q.x, q.y]), 2.6 * r, 0, 7); c.fill(); });
     const q = ptNow(); if (q && !st.playing) ring(q.x, q.y, Math.max(9 * r, (q.d || 0) * 0.75 * k), q.manual ? '#7fd0ff' : '#fff', 2);
   }
-  c.setTransform(1, 0, 0, 1, 0, 0); if (st.drag && st.drag.at) loupe(c, M ? [M.a * st.drag.at[0] - M.b * st.drag.at[1] + M.x, M.b * st.drag.at[0] + M.a * st.drag.at[1] + M.y] : st.drag.at, r, k);
+  if (st.drag && st.drag.at) loupe(c, here(st.drag.at), r, k);
 }
 function loupe(c, p, r, k) { // enlarged view beside the finger
   const R = Math.min(over.width * 0.17, 95 * r), z = Math.max(4 * r, k * 3.5), left = p[0] * k > over.width / 2, cx = left ? R + 8 * r : over.width - R - 8 * r, cy = R + 8 * r, n = R / z;
@@ -174,10 +173,10 @@ function loupe(c, p, r, k) { // enlarged view beside the finger
   c.strokeStyle = HOT; c.lineWidth = 1.5 * r; c.beginPath(); if (st.step === 'ball') c.arc(cx + (st.rest.x - p[0]) * z, cy + (st.rest.y - p[1]) * z, st.rest.d / 2 * z, 0, 7); else { c.moveTo(cx - R, cy); c.lineTo(cx - 5 * r, cy); c.moveTo(cx + 5 * r, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy - R); c.lineTo(cx, cy - 5 * r); c.moveTo(cx, cy + 5 * r); c.lineTo(cx, cy + R); } c.stroke();
   c.restore(); c.beginPath(); c.arc(cx, cy, R, 0, 7); c.strokeStyle = '#fff'; c.lineWidth = 3 * r; c.stroke();
 }
-const sway = () => { if (!st.still) return null; const t = st.now / slow(); let b = st.still[0]; for (const q of st.still) if (Math.abs(q.t - t) < Math.abs(b.t - t)) b = q; return b; };
+const sway = () => { if (!st.still) return null; const t = st.now / slow(); let b = st.still[0]; for (const q of st.still) if (Math.abs(q.t - t) < Math.abs(b.t - t)) b = q; return b.m; };
 const ptNow = () => st.pts.find(q => Math.abs(q.t - st.now) < st.dt * 0.45);
 const at = e => { const b = over.getBoundingClientRect(), x = clamp((e.clientX - b.left) / b.width, 0, 1) * st.W, y = clamp((e.clientY - b.top) / b.height, 0, 1) * st.H, u = st.W / b.width, M = st.step === 'track' ? sway() : null;
-  if (!M) return [x, y, u]; const n = M.a * M.a + M.b * M.b, X = x - M.x, Y = y - M.y; return [(M.a * X + M.b * Y) / n, (M.a * Y - M.b * X) / n, u]; };
+  if (!M) return [x, y, u]; let p = [x, y]; for (let i = 0; i < 6; i++) { const q = Tracker.move(M, p[0], p[1]); p = [p[0] + x - q[0], p[1] + y - q[1]]; } return [...p, u]; }; // back to the kick frame
 const remember = () => { st.undo.push(JSON.stringify(st.pts)); if (st.undo.length > 60) st.undo.shift(); };
 over.onpointerdown = e => {
   if (!st.ready) return; const [x, y, u] = at(e), s = st.step; stopPlay();
@@ -221,7 +220,8 @@ function go(k) {
 }
 document.addEventListener('click', e => { const g = e.target.closest('[data-go]'), n = e.target.closest('[data-next]'); if (g) go(g.dataset.go); if (n) go(STEPS[STEPS.findIndex(s => s[0] === st.step) + 1][0]); });
 document.querySelectorAll('[name=view]').forEach(r => r.onchange = () => { st.view = r.value; syncForms(); if (st.res) stale(); draw(); });
-for (const i of ['record', 'upload']) $(i).onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; st.step = 'clip'; loadPrefs(); $('slow').value = '1'; $('dist').value = ''; $('roll-auto').checked = true; $('cut-off').checked = false; $('phone-ft').value = ''; if (await openVideo(f, f.name, null)) { st.view = document.querySelector('[name=view]:checked').value; go('ball'); hint($('hint').textContent && HINT.ball); } };
+for (const i of ['record', 'upload']) $(i).onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; st.step = 'clip'; if (st.sample) { $('goal-size').value = 'auto'; $('ball-size').value = '5'; $('tall-ft').value = ''; $('tall-in').value = '0'; } loadPrefs(); $('slow').value = '1'; // nothing from a sample carries over to a real clip
+  $('dist').value = ''; $('roll-auto').checked = true; $('cut-off').checked = false; $('phone-ft').value = ''; if (await openVideo(f, f.name, null)) { st.view = document.querySelector('[name=view]:checked').value; go('ball'); hint($('hint').textContent && HINT.ball); } };
 $('ring').oninput = e => { if (st.rest) { st.rest.d = +e.target.value; stale(); draw(); } };
 $('set-kick').onclick = () => { st.tKick = st.now; stale(); };
 $('find-kick').onclick = async () => {

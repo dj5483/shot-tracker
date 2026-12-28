@@ -337,7 +337,7 @@
       if (!cam || f.cost < cam.cost) cam = f;
     }
     if (cam.cost > 60) return { error: 'player' };
-    const k0 = makeCam(cam.p, inp.W, inp.H), sig = q => (q.manual ? 1.5 : 1.2) * u + 0.35, big = q => Math.hypot(SIZE_SD, 1.2 * u / q.d);
+    const k0 = makeCam(cam.p, inp.W, inp.H), sig = q => Math.hypot((q.manual ? 1.5 : 1.2) * u + 0.35, 0.03 * (q.d || 0)), big = q => Math.hypot(SIZE_SD, 1.2 * u / q.d);
     const resid = (p, list) => {
       const k = makeCam(p, inp.W, inp.H), F = fly(shotOf(p, ground, R), list[list.length - 1].t - p[15] + 0.02), r = freeCamResiduals(p, inp);
       for (const q of list) {
@@ -371,11 +371,15 @@
     }
     best = solve(best.p, use, 60);
     for (const m of [0.75, 1.3]) { const q = best.p.slice(); q[10] *= m; const f = solve(q, use); if (f.cost < best.cost - 0.01) best = f; }
+    // The last point of a short path may lie after a hit on a wall. Measure without it too: if that changes the
+    // answer, drop it when there are points to spare, and widen the range by the change either way.
+    let less = null; if (use.length > MIN && use.length < 16) { less = solve(best.p, use.slice(0, -1)); if (use.length > 5 && less.cost < best.cost - 5) { const b = best; best = less; less = b; use = use.slice(0, -1); } }
     const t1 = use[use.length - 1].t;
     const stats = p => { const s = shotOf(p, ground, R), v = s.v, a = fly(s, t1 - p[15] + 0.02).at(t1 - p[15]), hv = Math.hypot(v[0], v[1]) || 1e-6, X = a[0] - s.p[0], Y = a[1] - s.p[1];
       return [Math.hypot(...v), Math.atan2(v[2], hv) * 180 / Math.PI, (X * v[1] - Y * v[0]) / hv, Math.hypot(X, Y), a[2]]; };
     const val = stats(best.p), chi = Math.max(1, Math.sqrt(best.cost / Math.max(1, best.r.length - best.p.length)));
     const sd = best.cov ? spread(stats, best.p, best.cov, FSTEPS).map(x => x * chi) : val.map(() => Infinity), land = landing(best.p);
+    if (less) stats(less.p).forEach((v, i) => { sd[i] = Math.hypot(sd[i], v - val[i]); });
     return { all, end: t1, off: q => miss(best, q), view: 'free', ground, R, p: best.p, cost: best.cost, chi, used: use, val, sd, cam: makeCam(best.p, inp.W, inp.H), t0: best.p[15], lastT: t1, medPx: chi * (1.2 * u + 0.35), bounced: false, reaches: false,
       stopped: all.some(q => q.t > t1) || land == null || t1 < best.p[15] + land - 2 * frame };
   }

@@ -18,7 +18,7 @@ else {
   const T = require('../tracker.js'), N = w * h, px = i => raw.subarray(i * N * 3, (i + 1) * N * 3), mode = T.pickPlane(px(i0), w, h, 3, { x: set.rest.x * scale, y: set.rest.y * scale, d: set.rest.d * scale });
   const frames = []; for (let i = i0; i < i1; i++) frames.push({ t: times[i], g: T.plane(px(i), N, 3, mode) });
   const o = P.trackClip(frames, w, h, scale, set, W, H, frame); res = o.res; pts = o.pts; extra = { cameraMoved: o.moved, driftPx: o.drift, steadiedPx: +o.far.toFixed(1), plane: mode, shadowLike: +(o.shadow || 0).toFixed(2) };
-  if (outP) fs.writeFileSync(outP, JSON.stringify(pts.map(q => ({ t: +q.t.toFixed(5), x: +q.x.toFixed(2), y: +q.y.toFixed(2) }))));
+  if (outP) fs.writeFileSync(outP, JSON.stringify(pts.map(q => ({ t: +q.t.toFixed(5), x: +q.x.toFixed(2), y: +q.y.toFixed(2), d: +(q.d || 0).toFixed(1) }))));
 }
 const G = set.goal || res.goal, m = P.summary(res, G ? G.w : 0), r = q => q.value === null ? { shown: false, why: q.why } : { shown: true, value: +q.value.toFixed(2), sd: q.sd === null ? null : +q.sd.toFixed(2) };
 console.log(JSON.stringify({ speedMph: r(m.speed), liftDeg: r(m.lift), curveFt: r(m.curve), rightOfCentreFt: r(m.across), heightFt: r(m.height), ground: !!res.ground, bounced: !!res.bounced, points: pts.length, used: res.used ? res.used.length : 0, fitQuality: res.chi && +res.chi.toFixed(2),

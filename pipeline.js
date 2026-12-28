@@ -33,12 +33,13 @@
       const c = set.corners, gw = Math.hypot(c.br[0] - c.bl[0], c.br[1] - c.bl[1]) * s, gh = (Math.hypot(c.tl[0] - c.bl[0], c.tl[1] - c.bl[1]) + Math.hypot(c.tr[0] - c.br[0], c.tr[1] - c.br[1])) / 2 * s;
       const G = set.goal || GOALS[0]; dEnd = Math.min(rest.d, 0.8 * 2 * set.ball.r * Math.max(gw / G.w, gh / G.h));
     }
-    const o = T.track({ frames, w, h, rest, kick: set.tKick, dEnd, ballR: set.ball.r, frameDt: frame, free: set.view === 'free' });
+    const o = T.track({ frames, w, h, rest, kick: set.tKick, dEnd, ballR: set.ball.r, frameDt: frame, free: set.view === 'free' || set.view === 'goal' && !!still }); // a steadied picture leaves specks behind, so there too the flight fit picks among several paths
     const FEW = set.view === 'free' ? 4 : 6, up = q => ({ t: q.t, x: q.x / s, y: q.y / s, d: (set.view === 'free' ? q.wide : q.d) / s, wide: q.wide / s, flat: q.flat });
     let pts = o.pts.map(up), res = pts.length >= FEW ? measure(set, pts, W, H, frame) : { error: 'few' };
-    if (o.alts) { // no goal: fit a flight to each likely path and keep the one that flies most like a ball kicked from its spot
-      let top = -Infinity; for (const l of o.alts) { const q = l.map(up), r = measure(set, q, W, H, frame); if (r.error) continue;
-        const late = r.used[0].t - r.t0, v = l.score + 0.25 * Math.min(12, r.used.length) - 1.2 * (r.chi - 1) - 12 * Math.max(0, late - 0.07); if (v > top) { top = v; pts = q; res = r; } } }
+    if (o.alts) { // fit a flight to each likely path and keep the one that flies most like a ball kicked from its spot
+      let top = -Infinity; for (const l of o.alts) { const q = l.map(up), r = measure(set.view === 'goal' && !set.goal ? { ...set, goal: GOALS[0], roll: 'air' } : set, q, W, H, frame); if (r.error) continue;
+        const late = r.used[0].t - r.t0, v = l.score - 2 * l.dark + 0.25 * Math.min(12, r.used.length) - 1.2 * (r.chi - 1) - 12 * Math.max(0, late - 0.07); if (v > top) { top = v; pts = q; res = r; } }
+      if (set.view === 'goal' && !set.goal && !res.error) res = measure(set, pts, W, H, frame); }
     // second pass: look again along the fitted flight
     if (!res.error && res.used.length >= FEW && res.chi < (set.view === 'free' ? 2.5 : 6)) for (let k = 0; k < 2; k++) {
       const fixed = k ? set : { ...set, goal: set.goal || res.goal }; // settle the goal size again on the last pass
@@ -56,7 +57,7 @@
     if (set.view === 'goal') for (const k of ['bl', 'br', 'tr', 'tl']) sh.push(T.shift(a, z, w, h, set.corners[k][0] * s, set.corners[k][1] * s));
     const drift = Math.max(T.wander(frames, w, h), sh.length ? sh.map(v => Math.hypot(...v)).sort((p, q) => p - q)[1] : 0) / s; // most corners must agree
     if (drift > 3 / s) moved = true;
-    res.shadow = o.shadow; return { pts, res, moved, drift, shadow: o.shadow, rest: set.rest, still: still && still.map((q, i) => ({ t: frames[i].t, a: q.a, b: q.b, x: q.x / s, y: q.y / s })), far: still ? still.far / s : 0 };
+    res.shadow = o.shadow; return { pts, res, moved, drift, shadow: o.shadow, rest: set.rest, still: still && still.map((M, i) => ({ t: frames[i].t, m: [M[0], M[1], M[2] / s, M[3], M[4], M[5] / s, M[6] * s, M[7] * s, M[8]] })), far: still ? still.far / s : 0 };
   }
   function predictor(res, d) { // where the fitted flight puts the ball in the picture at time t
     if (res.view === 'side') return t => { const a = res.path.at(t - res.t0); return { x: a[0], y: a[1], d }; };
