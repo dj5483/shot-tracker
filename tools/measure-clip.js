@@ -16,7 +16,7 @@ else {
   const scale = Math.min(1, maxW / Math.max(W, H)), w = Math.round(W * scale), h = Math.round(H * scale), i0 = Math.max(0, times.findIndex(t => t > set.tKick - 0.2)), i1 = times.filter(t => t < set.tKick + 2.2).length;
   const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', clip, '-frames:v', String(i1), '-vf', `scale=${w}:${h}`, '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], { maxBuffer: 4e9 });
   const T = require('../tracker.js'), N = w * h, px = i => raw.subarray(i * N * 3, (i + 1) * N * 3), mode = T.pickPlane(px(i0), w, h, 3, { x: set.rest.x * scale, y: set.rest.y * scale, d: set.rest.d * scale });
-  const frames = []; for (let i = i0; i < i1; i++) frames.push({ t: times[i], g: T.plane(px(i), N, 3, mode) });
+  const frames = []; for (let i = i0; i < i1; i++) frames.push({ t: times[i], g: T.plane(px(i), N, 3, mode), ...T.hues(px(i), w, h, 3) });
   const o = P.trackClip(frames, w, h, scale, set, W, H, frame); res = o.res; pts = o.pts; extra = { cameraMoved: o.moved, driftPx: o.drift, steadiedPx: +o.far.toFixed(1), plane: mode, shadowLike: +(o.shadow || 0).toFixed(2) };
   if (outP) fs.writeFileSync(outP, JSON.stringify(pts.map(q => ({ t: +q.t.toFixed(5), x: +q.x.toFixed(2), y: +q.y.toFixed(2), d: +(q.d || 0).toFixed(1) }))));
 }

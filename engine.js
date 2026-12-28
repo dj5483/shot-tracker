@@ -135,14 +135,15 @@
      dist metres to goal line, distSd; tKick seconds; pts [{t,x,y,manual}] ; frame seconds between frames;
      ground true|false */
   const CAMSTEP = [1e-5, 1e-6, 1e-6, 1e-6, 1e-4, 1e-4, 1e-4];
-  const STEPS = [...CAMSTEP, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-6, 1e-6, 1e-6, 1e-5];
+  const GSTEPS = [...CAMSTEP, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-6, 1e-6, 1e-6, 1e-5];
+  const FSTEPS = [...GSTEPS, 1e-4], SIZE_SD = 0.06, SIZE_BIAS = 0.05; // spread of one measured ball size, and of the error they share
   function shotOf(p, ground, R) {
     return { p: [p[7], p[8], R], v: [p[9], p[10], ground ? 0 : p[11]], drag: p[12], side: p[13], back: p[14], ground };
   }
   function cameraResiduals(c, inp) {
     const k = makeCam(c, inp.W, inp.H), u = Math.max(inp.W, inp.H) / 1920, g = inp.goal, C = inp.corners, r = [];
     [[C.bl, 0, 0], [C.br, g.w, 0], [C.tr, g.w, g.h], [C.tl, 0, g.h]].forEach(([q, x, z]) => {
-      const a = project(k, [x, 0, z]); r.push((a[0] - q[0]) / (1.5 * u), (a[1] - q[1]) / (1.5 * u));
+      const a = project(k, [x, 0, z]); const e = 1.5 * u * (inp._loose || 1); r.push((a[0] - q[0]) / e, (a[1] - q[1]) / e);
     });
     // usual phone lens; eye height; roughly level. With no measured distance the lens matters more, so it is held closer.
     r.push((c[0] - Math.log(0.77)) / (inp.dist == null ? LENS_SD : 0.22), (c[6] - 1.8) / 4, c[3] / 0.2);
@@ -171,6 +172,9 @@
       const s = leastSquares(fn, [...c0, inp.goal.w / 2, -(inp.dist ?? Math.max(4, R - f * 2 * inp.ball.r / inp.rest.d))], [...CAMSTEP, 1e-4, 1e-4], 40);
       if (!best || s.cost < best.cost) best = s;
     }
+    // Training nets lean and bow, so their corners don't form a true upright rectangle. Trust them only as far as
+    // they agree with each other, or that misfit would be taken for doubt about the ball's flight.
+    if (!inp._loose && best.cost > 12 && best.cost <= 400) { const e = best.r.slice(0, 8).reduce((s, v) => s + v * v, 0); inp._loose = Math.min(6, Math.max(1, Math.sqrt(e / 3))); if (inp._loose > 1) { const c = best.cost; best = fitCamera(inp); best.raw = c; } }
     return best;
   }
 
@@ -201,7 +205,7 @@
     const u = Math.max(inp.W, inp.H) / 1920, frame = inp.frame, ground = !!useGround, R = inp.ball.r, DR = dragOf(inp.ball);
     const all = inp.pts.filter(q => q.t > inp.tKick - 2.5 * frame).sort((a, b) => a.t - b.t);
     if (all.length < 6) return { error: 'few' };
-    const sig = (q) => (q.manual ? 1.5 : 1.2) * u + 0.35;
+    const sig = (q) => ((q.manual ? 1.5 : 1.2) * u + 0.35), big = q => Math.hypot(0.045, 1.2 * u / q.wide), size = all.some(q => q.wide), STEPS = size ? FSTEPS : GSTEPS;
     let use = all.slice(0, Math.max(6, Math.ceil(all.length * 0.45)));
     const k0 = makeCam(cam.p, inp.W, inp.H);
     // starting guesses: several speeds and lifts aimed at the last early point
@@ -213,9 +217,12 @@
         let dx = (a[0] - q.x) / sd, dy = (a[1] - q.y) / sd; const m = Math.hypot(dx, dy);
         if (m > 3) { const w = Math.sqrt(6 * m - 9) / m; dx *= w; dy *= w; } // Huber: one bad point cannot steer the fit
         r.push(dx, dy);
+        // the ball looks smaller as it flies off, which tells how far it has gone
+        if (size && q.wide && !q.manual) { let e = (Math.log(k.f * 2 * R / a[2] / q.wide) - p[16]) / big(q); if (Math.abs(e) > 2) e = Math.sign(e) * Math.sqrt(4 * Math.abs(e) - 4); r.push(e); }
       }
+      if (size) r.push(p[16] / (inp.sizeSd || SIZE_BIAS));
       const bs = ground ? 0.005 : 0; // friction term is centred on a light roll
-      r.push((p[12] - DR) / (DR * 0.3), p[13] / SIDE_SD, (p[14] - bs) / BACK_SD, (t0 - inp.tKick) / Math.max(2 * frame, 0.03), (ground ? p[11] : 0) / 1);
+      r.push((p[12] - DR) / (DR * 0.3), p[13] / SIDE_SD, (p[14] - bs) / BACK_SD, (t0 - inp.tKick - 0.4 * frame) / Math.max(1.2 * frame, 0.02), (ground ? p[11] : 0) / 1);
       return r;
     };
     let best = null;
@@ -223,7 +230,7 @@
     for (const sp of [10, 18, 28]) for (const el of ground ? [0] : [0.05, 0.3]) {
       const p0 = [cam.p[7], cam.p[8], R], s = (p0[1] + sp * (e.t - inp.tKick) - k0.pos[1]) / D[1], X = k0.pos[0] + s * D[0];
       const vx = (X - p0[0]) / Math.max(0.05, e.t - inp.tKick);
-      const st = [...cam.p.slice(0, 9), Math.max(-20, Math.min(20, vx)), sp, sp * Math.tan(el), DR, 0, ground ? 0.005 : 0, inp.tKick];
+      const st = [...cam.p.slice(0, 9), Math.max(-20, Math.min(20, vx)), sp, sp * Math.tan(el), DR, 0, ground ? 0.005 : 0, inp.tKick, ...(size ? [0] : [])];
       const f = leastSquares(p => resid(p, use), st, STEPS, 25);
       if (!best || f.cost < best.cost) best = f;
     }
@@ -250,6 +257,11 @@
     { const k = makeCam(best.p, inp.W, inp.H), F = fly(shotOf(best.p, ground, R), use[use.length - 1].t - best.p[15] + 0.05);
       const keep = use.filter(q => { const a = project(k, F.at(q.t - best.p[15])); return Math.hypot(a[0] - q.x, a[1] - q.y) < 5 * sig(q); });
       if (keep.length < use.length && keep.length >= Math.max(6, use.length * 0.75)) { use = keep; best = leastSquares(p => resid(p, use), best.p, STEPS, 40); } }
+    // The last points may show the ball already held up by the net. Drop up to four if the rest then fit clearly better.
+    for (let k = 0; k < 4 && use.length > 6 && best.cost > 1.5 * (best.r.length - best.p.length); k++) {
+      const f = leastSquares(p => resid(p, use.slice(0, -1)), best.p, STEPS, 30), g = use.length > 7 ? leastSquares(p => resid(p, use.slice(0, -2)), f.p, STEPS, 30) : null;
+      if (f.cost < best.cost - 8) { best = f; use = use.slice(0, -1); } else if (g && g.cost < best.cost - 16) { best = g; use = use.slice(0, -2); } else break;
+    }
     const stats = p => {
       const s = shotOf(p, ground, R), F = fly(s, 3.5), v = s.v, hv = Math.hypot(v[0], v[1]);
       const tc = F.first(a => a[1]), tl = ground ? null : F.first(a => a[5] < 0 ? R - a[2] : -1);
@@ -265,6 +277,8 @@
     const chi = Math.max(1, Math.sqrt(best.cost / Math.max(1, best.r.length - best.p.length)), med);
     const sd = best.cov ? spread(stats, best.p, best.cov, STEPS).map(x => x * chi) : val.map(() => Infinity);
     const bounced = !ground && val[7] < val[6] - 0.005;
+    // The first points are the ones a foot or leg can spoil. If leaving them out changes the answer, the range must cover that.
+    if (use.length > 9) { const f = leastSquares(p => resid(p, use.slice(3)), best.p, STEPS, 30); stats(f.p).forEach((v, i) => { const d = Math.abs(v - val[i]); if (d > sd[i]) sd[i] = Math.hypot(sd[i], d); }); }
     const Kc = makeCam(best.p, inp.W, inp.H), Fc = fly(shotOf(best.p, ground, R), 3.5), t0c = best.p[15];
     return { all, end: Math.min(val[6], val[7]) + t0c, off: q => { const a = project(Kc, Fc.at(q.t - t0c)); return Math.hypot(a[0] - q.x, a[1] - q.y) / sig(q); },
       view: 'goal', ground, R, p: best.p, cost: best.cost, chi, used: use, val, sd, bounced, cam: makeCam(best.p, inp.W, inp.H),
@@ -318,7 +332,6 @@
      off. The player's height and gravity help to find which way is up. The camera stands at x = y = 0
      and faces along y, so yaw and position are pinned. Parameters are those of the goal view plus a
      shared error of the measured sizes, since blur and light change them all in the same way. */
-  const FSTEPS = [...STEPS, 1e-4], SIZE_SD = 0.06, SIZE_BIAS = 0.05;
   function freeCamResiduals(p, inp) {
     const u = Math.max(inp.W, inp.H) / 1920, r = [(p[0] - Math.log(0.75)) / LENS_SD, p[1] / 1e-3, p[4] / 1e-3, p[5] / 1e-3, p[3] / 0.06, inp.phone ? (p[6] - inp.phone) / 0.12 : (p[6] - 1.4) / 0.6, (p[2] + 0.12) / 0.35];
     const k = makeCam(p, inp.W, inp.H);
@@ -333,7 +346,7 @@
     const all = inp.pts.filter(q => q.t > inp.tKick + 0.1 * frame).sort((a, b) => a.t - b.t); if (all.length < MIN) return { error: 'few' };
     let cam = null;
     for (const pitch of [0, -0.2, -0.45]) for (const lf of [Math.log(0.7), Math.log(0.85)]) {
-      const y = Math.exp(lf) * L * 2 * R / inp.rest.d, f = leastSquares(p => freeCamResiduals(p, inp), [lf, 0, pitch, 0, 0, 0, inp.phone || 1.3, (inp.rest.x - inp.W / 2) / (Math.exp(lf) * L) * y, y], STEPS.slice(0, 9), 50);
+      const y = Math.exp(lf) * L * 2 * R / inp.rest.d, f = leastSquares(p => freeCamResiduals(p, inp), [lf, 0, pitch, 0, 0, 0, inp.phone || 1.3, (inp.rest.x - inp.W / 2) / (Math.exp(lf) * L) * y, y], GSTEPS.slice(0, 9), 50);
       if (!cam || f.cost < cam.cost) cam = f;
     }
     if (cam.cost > 60) return { error: 'player' };
@@ -343,9 +356,9 @@
       for (const q of list) {
         const a = project(k, F.at(q.t - p[15])), sd = sig(q); let dx = (a[0] - q.x) / sd, dy = (a[1] - q.y) / sd; const m = Math.hypot(dx, dy);
         if (m > 3) { const w = Math.sqrt(6 * m - 9) / m; dx *= w; dy *= w; } r.push(dx, dy);
-        if (q.d && !q.manual) { let e = (Math.log(k.f * 2 * R / a[2] / q.d) - p[16]) / big(q); if (Math.abs(e) > 2) e = Math.sign(e) * Math.sqrt(4 * Math.abs(e) - 4); r.push(e); }
+        if (q.d && !q.manual && !q.guess) { let e = (Math.log(k.f * 2 * R / a[2] / q.d) - p[16]) / big(q); if (Math.abs(e) > 2) e = Math.sign(e) * Math.sqrt(4 * Math.abs(e) - 4); r.push(e); }
       }
-      r.push((p[12] - DR) / (DR * 0.4), p[13] / SIDE_SD, (p[14] - (ground ? 0.005 : 0)) / BACK_SD, (p[15] - inp.tKick - 0.3 * frame) / Math.max(0.8 * frame, 0.015), ground ? p[11] : 0, p[16] / SIZE_BIAS);
+      r.push((p[12] - DR) / (DR * 0.4), p[13] / SIDE_SD, (p[14] - (ground ? 0.005 : 0)) / BACK_SD, (p[15] - inp.tKick - 0.3 * frame) / Math.max(0.8 * frame, 0.015), ground ? p[11] : 0, p[16] / (inp.sizeSd || SIZE_BIAS));
       return r;
     };
     const solve = (p, list, n = 40) => leastSquares(q => resid(q, list), p, FSTEPS, n);
@@ -399,7 +412,8 @@
     const grd = robust(q => fitGoalView(q, true), inp);
     if (inp.roll === 'ground') { grd.asked = true; return grd; }
     // choose "along the ground" only when the flat model covers the shot at least as well
-    if (!grd.error && grd.chi < Math.max(1.3, air.chi * 1.05) && (air.val[1] < 2.5 || air.bounced) && grd.used.length >= air.used.length) return grd;
+    if (!grd.error && grd.chi < Math.max(1.3, air.chi * 1.05) && (air.val[1] < 2.5 || air.bounced) && grd.used.length >= air.used.length
+      && grd.cost < air.cost + 6 + 2.5 * (grd.used.length - air.used.length)) return grd;
     return air;
   }
   /* Goal size not known: measure with each standard size and compare how well each explains the

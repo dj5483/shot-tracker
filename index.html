@@ -14,11 +14,26 @@
     <p id="hint"></p>
   </section>
   <section class="panel">
+    <div id="batch-bar" hidden><p id="batch-name"></p><button id="batch-back">Back to all clips</button></div>
     <ol id="steps"></ol>
+    <div data-step="batch" hidden>
+      <div id="b-form"><h2>Measure many clips</h2>
+        <p>These details are used for every clip in the batch. The app finds the ball, the kick and the path in each one by itself.</p>
+        <label>How were they filmed?<select id="b-view"><option value="goal">Behind the ball, goal in view</option><option value="free">No goal, anywhere</option></select></label>
+        <label>Ball size<select id="b-ball"></select></label>
+        <label id="b-circ-wrap" hidden>Distance around the ball<span class="unit"><input id="b-circ" type="number" min="12" max="40" step="0.1" inputmode="decimal">in</span></label>
+        <div class="pair"><label>Player’s height<span class="unit"><input id="b-ft" type="number" min="2" max="7" step="1" inputmode="numeric">ft</span></label><label>Inches<span class="unit"><input id="b-in" type="number" min="0" max="11.9" step="0.5" inputmode="decimal">in</span></label></div>
+        <label id="b-goal-wrap">Goal size<select id="b-goal"></select></label>
+        <div id="b-custom" class="pair" hidden><label>Width<span class="unit"><input id="b-gw" type="number" min="3" max="30" step="0.1" inputmode="decimal">ft</span></label><label>Height<span class="unit"><input id="b-gh" type="number" min="2" max="10" step="0.1" inputmode="decimal">ft</span></label></div>
+        <p id="b-note" class="small" role="status"></p><button class="main" id="b-go">Measure the clips</button></div>
+      <div id="b-list" hidden><h2>Your clips</h2><p id="b-sum" role="status"></p>
+        <div class="row"><button id="b-stop">Stop</button><button class="main" id="b-more">Measure the rest</button><button class="main" id="b-save">Save shots</button></div><p id="b-saved" class="small" role="status"></p>
+        <ul id="b-rows"></ul></div>
+    </div>
     <div data-step="clip">
-      <h2>Choose a clip</h2>
-      <div class="row"><label class="btn main">Record a shot<input id="record" type="file" accept="video/*" capture="environment"></label><label class="btn">Upload a clip<input id="upload" type="file" accept="video/*,.mov,.mp4,.webm"></label></div>
-      <p>For the best numbers, record in your camera app at 1080p and 60 fps, then upload. Recording from this page can come out at a lower quality on some iPhones.</p>
+      <h2>Choose your clips</h2>
+      <div class="row"><label class="btn main">Record a shot<input id="record" type="file" accept="video/*" capture="environment"></label><label class="btn">Upload clips<input id="upload" type="file" multiple accept="video/*,.mov,.mp4,.webm"></label></div>
+      <p>Pick one clip, or as many as you like. For the best numbers, record in your camera app at 1080p and 60 fps, then upload. Recording from this page can come out at a lower quality on some iPhones.</p>
       <fieldset><legend>How was it filmed?</legend>
         <label class="pick"><input type="radio" name="view" id="view-goal" value="goal" checked><span><b>Behind the ball, goal in view</b>All four stats</span></label>
         <label class="pick"><input type="radio" name="view" id="view-side" value="side"><span><b>From the side</b>Speed and lift only</span></label>
@@ -80,10 +95,10 @@
       <div class="foot"><h3>Kicking foot</h3><div class="seg"><label><input type="radio" name="foot" id="foot-L" value="L"><span>Left</span></label><label><input type="radio" name="foot" id="foot-R" value="R"><span>Right</span></label></div><p id="foot-note" class="small"></p><button id="find-foot">Work out the foot from the video</button></div>
       <button class="main" id="save">Save to my shots</button><p id="save-note" class="small" role="status"></p>
       <div id="known"></div>
-      <details><summary>How far to trust these numbers</summary><p>Every number is an estimate from one camera. The app works out the goal size, the distance and where the phone was from the player’s height, the ball size and the goal corners. Then it finds the ball flight, with gravity, air drag and spin, that best matches the tracked path. The range under each number is where the true value should fall about 9 times in 10, if the marks, the height and the goal size are right.</p><p>Placement is the firmest, because the ball is measured against the goal itself. Speed is the loosest, because it depends on the distance to the goal. In simulated shots the app picked the right goal size about 8 times in 10, so check it. Typing in the real distance makes the speed firmer. If a clip can't support a number, the app leaves it out and says why.</p><p>With no goal in the picture the ball size is the only scale, so the ranges are wider, and the app can’t give placement.</p><p>The speed, lift, curve and placement have been tested on computer-drawn clips only. Real clips may do worse.</p><p>The kicking foot is read from the player’s pose. In a small test on real kicks filmed from behind it never picked the wrong foot without asking, but it can be fooled, so check it.</p></details>
+      <details><summary>How far to trust these numbers</summary><p>Every number is an estimate from one camera. The app works out the goal size, the distance and where the phone was from the player’s height, the ball size and the goal corners. Then it finds the ball flight, with gravity, air drag and spin, that best matches the tracked path. The range under each number is where the true value should fall about 9 times in 10, if the marks, the height and the goal size are right.</p><p>Placement is the firmest, because the ball is measured against the goal itself. Speed is the loosest, because it depends on the distance to the goal. In simulated shots the app picked the right goal size about 8 times in 10, so check it. Typing in the real distance makes the speed firmer. If a clip can't support a number, the app leaves it out and says why.</p><p>With no goal in the picture the ball size is the only scale, so the ranges are wider, and the app can’t give placement.</p><p>The speed, lift, curve and placement have been checked against known answers on computer-drawn clips only. On real clips they have not been checked against a radar.</p><p>The kicking foot is read from the player’s pose. In a small test on real kicks filmed from behind it never picked the wrong foot without asking, but it can be fooled, so check it.</p></details>
     </div>
   </section>
 </main>
 <main id="shots" hidden></main>
-<script src="engine.js"></script><script src="tracker.js"></script><script src="pipeline.js"></script><script src="app.js"></script>
+<script src="engine.js"></script><script src="tracker.js"></script><script src="finder.js"></script><script src="pipeline.js"></script><script src="app.js"></script>
 </body></html>
