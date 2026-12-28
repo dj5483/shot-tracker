@@ -69,7 +69,7 @@ async function frameSpacing() { // plays a moment of the clip to read the real g
 let url = null;
 async function openVideo(blob, name, sample) {
   busy('Opening the clip'); stopPlay();
-  Object.assign(st, { corners: null, player: null, autoGoal: null, goalOk: false, rest: null, tKick: null, ref: null, pts: [], still: null, res: null, sum: null, undo: [], foot: null, footBy: null, footMsg: '', footInfo: null, sample, name, ready: false, moved: false, sizeSd: null, slowHint: null, exact: false });
+  Object.assign(st, { corners: null, player: null, autoGoal: null, goalOk: false, rest: null, tKick: null, ref: null, pts: [], still: null, res: null, sum: null, undo: [], foot: null, footBy: null, footMsg: '', footInfo: null, sample, name, ready: false, moved: false, sizeSd: null, slowHint: null, exact: false, netBy: null, netFor: '' });
   if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(blob); video.src = url;
   try { await new Promise((ok, no) => { video.onloadeddata = ok; video.onerror = no; setTimeout(no, 20000); video.load(); }); }
   catch { busy(); hint('This browser can’t play that clip. Try an MP4, or on iPhone set Camera formats to Most Compatible.'); return false; }
@@ -147,13 +147,35 @@ async function readSmall(t0, t1, gap, w, h) { // small pictures of a stretch of 
 async function autoFind(near) { // likely balls in video pixels, best first. near: where it was in clips like this one
   const span = Math.min(st.dur, 20), k = Math.min(1, (span > 8 ? 480 : 640) / Math.max(st.W, st.H)), w = Math.round(st.W * k), h = Math.round(st.H * k), F = await readSmall(0, span, Math.max(0.6 * st.dt, 1 / 15 - 0.4 * st.dt), w, h);
   busy('Looking for the ball'); await new Promise(r => setTimeout(r, 20));
-  return Finder.findBalls(F, w, h, 4).map(b => { const o = { x: b.x / k, y: b.y / k, d: b.d / k, t: b.t, t0: b.t0, score: b.score + (b.y > 0.45 * h ? 0.25 : 0), small: b, k, w, h };
+  return Finder.search(F, w, h, 4).map(b => { const o = { x: b.x / k, y: b.y / k, d: b.d / k, t: b.t, t0: b.t0, rough: b.looks || b.score < 0.95, score: b.score + (b.y > 0.45 * h ? 0.25 : 0), small: b, k, w, h };
     if (near) { const e = Math.min(...near.map(n => Math.hypot(o.x - n.x, o.y - n.y) / n.d / 4 + Math.abs(Math.log(o.d / n.d)) * 2)); o.score += Math.max(0, 1 - e); } return o; }).sort((a, b) => b.score - a.score);
 }
 async function useBallAt(c) { // sets the resting ball and the kick from one of those
+  if (c.rough) for (const t of [c.t0 - 0.3, c.t0 - 0.05, c.t0 - 0.6]) { if (t < 0) continue; // a less certain find is only roughly sized: measure it as a tap would
+    await seek(t); const g = guessBall(c.x, c.y); if (g.d === st.W / 32 || Math.hypot(g.x - c.x, g.y - c.y) > 0.35 * Math.max(c.d, g.d) || g.d < 0.65 * c.d || g.d > 3.5 * c.d) continue;
+    c = { ...c, x: g.x, y: g.y, d: g.d, small: { ...c.small, x: g.x * c.k, y: g.y * c.k, d: g.d * c.k } }; break; }
   const F = await readSmall(Math.max(0, c.t0 - 0.3), Math.min(st.dur, c.t + 0.5), 0, c.w, c.h); if (F.length < 3) return false;
   const l = Finder.leaves(F, c.w, c.h, 4, c.small); st.tKick = F[l.i].t; st.restT = st.tKick; st.rest = { x: c.x + l.dx / c.k, y: c.y + l.dy / c.k, d: c.d }; $('ring').value = c.d; return true;
 }
+
+/* ---------- finding the goal without a tap ---------- */
+const netFor = () => JSON.stringify([st.rest && [Math.round(st.rest.x), Math.round(st.rest.y), Math.round(st.rest.d)], st.tKick, ball().r, typedGoal()]);
+async function findNet() { // sets the corners at the kick. st.netBy: 'sure', 'guess', null when nothing was found, 'you' once a corner is moved by hand
+  const k = Math.min(1, 1920 / Math.max(st.W, st.H)), w = Math.round(st.W * k), h = Math.round(st.H * k), T = st.tKick, file = video.src; st.netFor = netFor();
+  const grab = async t => { busy('Looking for the net'); await seek(t + st.dt / 2); await new Promise(r => setTimeout(r, 20)); return video.src === file ? { p: pixels(w, h).slice(), W: w, H: h } : null; };
+  const times = [T, T - 0.5, T + 0.6, T - 1.2, T + 1.2].filter(t => t >= 0 && t < st.dur - 0.1), r = await Net.locate(grab, times, { x: st.rest.x * k, y: st.rest.y * k, d: st.rest.d * k, r: ball().r }, typedGoal() ? [typedGoal()] : P.GOALS, Tracker);
+  if (video.src !== file) return null; await seek(T + st.dt / 2); busy(); if (!r) { st.netBy = null; return null; }
+  st.netBy = r.sure ? 'sure' : 'guess'; return Object.fromEntries(Object.entries(r.corners).map(([n, p]) => [n, [clamp(p[0] / k, 0, st.W), clamp(p[1] / k, 0, st.H)]]));
+}
+const NET = { sure: 'This looks like your net. Drag any corner that’s off, then press the button below.', guess: 'This may be the net. Check all four corners and drag them into place.', none: 'The net could not be found. Drag the four markers to its corners.', you: 'Drag the four markers to the corners of the goal.' };
+const middle = () => { const w = st.W, h = st.H; return { bl: [w * .35, h * .5], br: [w * .65, h * .5], tr: [w * .65, h * .32], tl: [w * .35, h * .32] }; };
+async function seekNet(again) { // on the goal step: look, unless the corners were set by hand
+  if (st.view !== 'goal' || !st.rest || st.tKick == null) return; if (!again && (st.netBy === 'you' || st.corners && st.netFor === netFor())) return;
+  const wait = on => { $('go-track').disabled = $('find-net').disabled = $('goal-size').disabled = on; $('measure').classList.toggle('locked', on); }; wait(true); stopPlay(); let c = null; try { c = await findNet(); } catch (e) { console.warn('Net finder', e); st.netBy = null; busy(); } wait(false);
+  if (c && st.res) stale(); st.corners = c || st.corners || middle(); showNet(); draw();
+}
+function showNet() { if (st.step === 'goal' && st.view === 'goal') hint(NET[st.netBy || 'none'] + (st.netBy !== 'you' && st.netBy !== 'sure' && $('goal-size').value === 'auto' ? ' Choosing the goal size helps to find it.' : '')); }
+$('find-net').onclick = () => seekNet(true);
 
 /* ---------- which foot ---------- */
 let footer = null;
@@ -217,7 +239,7 @@ over.onpointermove = e => { const g = st.drag; if (!g) return; const [x, y] = at
   else if (g.k === 'ball') { st.rest.x = x + g.dx; st.rest.y = y + g.dy; g.at = [st.rest.x, st.rest.y]; }
   else if (g.k === 'pt') { g.at = g.H[g.b] = [x + g.dx, y + g.dy]; if (g.H.moved) g.H.moved[g.b] = true; }
   else { g.q.x = x + g.dx; g.q.y = y + g.dy; g.at = [g.q.x, g.q.y]; } draw(); };
-over.onpointerup = over.onpointercancel = () => { const g = st.drag; st.drag = null; if (g) { if (g.k === 'track') remeasureSoon(); else { stale(); syncForms(); } draw(); } };
+over.onpointerup = over.onpointercancel = () => { const g = st.drag; st.drag = null; if (g) { if (g.k === 'track') remeasureSoon(); else { if (g.k === 'pt' && g.H === st.corners) { st.netBy = 'you'; showBar(); } stale(); syncForms(); } draw(); } };
 const stale = () => { st.pts = []; st.still = null; st.res = st.sum = st.pred = st.footInfo = null; st.autoGoal = null; st.goalOk = false; steps(); };
 function guessBall(x, y) { // the patch around the tap that differs from the grass: its centre and size
   const R = Math.round(st.W / 16), s = 2 * R, c = document.createElement('canvas'); c.width = c.height = s; const q = c.getContext('2d'); q.drawImage(video, x - R, y - R, s, s, 0, 0, s, s); const d = q.getImageData(0, 0, s, s).data, miss = { x, y, d: st.W / 32 };
@@ -239,7 +261,7 @@ function go(k) {
   if (!can(k)) return; st.step = k; document.querySelectorAll('[data-step]').forEach(d => d.hidden = d.dataset.step !== k); syncForms(); steps();
   if (k === 'batch') hint(''); else if (k !== 'clip') hint(HINT[k === 'goal' ? { side: 'ref', free: 'free' }[st.view] || k : k === 'player' && cutOff() ? 'free' : k]);
   if (k === 'player' && !st.player) { const b = st.rest, h = b.d * 7.5, x = clamp(b.x + (b.x > st.W / 2 ? 1 : -1) * b.d * 2.5, 30, st.W - 30), y = Math.min(st.H - 10, b.y + b.d / 2); st.player = { head: [x, Math.max(10, y - h)], feet: [x, y], moved: { head: false, feet: false } }; steps(); syncForms(); }
-  if (k === 'goal') { if (!st.corners) { if (batch.on && batch.refs.length && st.view === 'goal' && st.tKick != null) placeNet().then(c => { if (c) { st.corners = c; draw(); } }); const w = st.W, h = st.H; st.corners = { bl: [w * .35, h * .5], br: [w * .65, h * .5], tr: [w * .65, h * .32], tl: [w * .35, h * .32] }; } if (!st.ref) usePlayer(); }
+  if (k === 'goal') { if (st.view === 'goal' && !st.sample) { const old = st.corners; st.corners ||= middle(); (async () => { const c = !old && batch.on && batch.refs.length && await placeNet(); if (c) { st.corners = c; st.netBy = 'sure'; st.netFor = netFor(); showNet(); draw(); } else { if (!old) st.corners = null; await seekNet(); showNet(); } })(); } else st.corners ||= middle(); if (!st.ref) usePlayer(); }
   if ((k === 'ball' || k === 'goal' || k === 'player') && st.tKick != null) seek(st.tKick + st.dt / 2);
   draw();
 }
@@ -289,14 +311,14 @@ async function doTrack() {
   catch (e) { console.error(e); busy(); hint('Tracking stopped on an error. Try again, or use a shorter clip.'); }
   $('go-track').disabled = $('retrack').disabled = false;
 }
-$('go-track').onclick = $('retrack').onclick = () => batch.on && batch.open?.state === 'net' ? netMarked() : doTrack();
+$('go-track').onclick = $('retrack').onclick = () => batch.on && batch.open && (batch.open.state === 'net' || st.netBy === 'you' && batch.open.ref) ? netMarked() : doTrack();
 const ptStep = n => { const L = st.pts.map(q => q.t), t = n > 0 ? L.find(t => t > st.now + st.dt * .5) : L.filter(t => t < st.now - st.dt * .5).pop(); if (t != null) seek(t + st.dt / 2); };
 $('prev-pt').onclick = () => ptStep(-1); $('next-pt').onclick = () => ptStep(1);
 $('del-pt').onclick = () => { const q = ptNow(); if (!q) return hint('No point in this frame.'); remember(); st.pts = st.pts.filter(a => a !== q); remeasureSoon(); draw(); };
 $('undo').onclick = () => { const u = st.undo.pop(); if (u) { st.pts = JSON.parse(u); remeasureSoon(); draw(); } };
 document.querySelectorAll('[name=roll]').forEach(r => r.onchange = () => st.pts.length && remeasure()); $('slow').onchange = () => { st.pts.length && remeasure(); };
 for (const i of ['tall-ft', 'tall-in', 'cut-off']) $(i).addEventListener('input', () => { syncForms(); steps(); if (i === 'cut-off') { stale(); draw(); hint(cutOff() ? '' : HINT.player); } });
-PREF.concat('ref-len', 'dist', 'phone-ft').forEach(i => $(i).addEventListener('change', () => { st.autoGoal = null; if (i === 'goal-size') st.goalOk = true; syncForms(); steps(); savePrefs(); if (st.pts.length) remeasureSoon(); }));
+PREF.concat('ref-len', 'dist', 'phone-ft').forEach(i => $(i).addEventListener('change', () => { st.autoGoal = null; if (i === 'goal-size') st.goalOk = true; syncForms(); steps(); savePrefs(); if (st.step === 'goal' && i.startsWith('goal') && st.netBy !== 'you' && !st.sample) seekNet(); else if (st.pts.length) remeasureSoon(); }));
 
 /* ---------- result ---------- */
 const WHY = { few: 'Too few tracked points', fit: 'The path doesn’t look like a ball in flight', loose: 'Too uncertain to show', side: 'Can’t be seen from the side', nogoal: 'No goal in this clip', goalsize: 'Confirm the goal size first', brief: 'The ball wasn’t seen for long enough', player: 'The marks on the player don’t fit', bounce: 'The ball hit the ground first', short: 'The ball didn’t reach the goal', early: 'The ball was lost too early', hidden: 'The player hid the ball at the start', shadow: 'The tracker may have followed the shadow', corners: 'The goal corners don’t fit' };
@@ -388,7 +410,7 @@ function view(v) { $('measure').hidden = v !== 'measure'; $('shots').hidden = v 
 $('nav-measure').onclick = () => view('measure'); $('nav-shots').onclick = () => view('shots');
 
 /* ---------- many clips at once ---------- */
-const KEEP = ['W', 'H', 'dur', 'dt', 'gapKnown', 'view', 'corners', 'player', 'autoGoal', 'odds', 'rest', 'restT', 'tKick', 'pts', 'still', 'shadow', 'sizeSd', 'res', 'sum', 'foot', 'footBy', 'footMsg', 'footInfo', 'moved', 'slowHint'];
+const KEEP = ['W', 'H', 'dur', 'dt', 'gapKnown', 'view', 'corners', 'player', 'autoGoal', 'odds', 'rest', 'restT', 'tKick', 'pts', 'still', 'shadow', 'sizeSd', 'netBy', 'netFor', 'res', 'sum', 'foot', 'footBy', 'footMsg', 'footInfo', 'moved', 'slowHint'];
 const B = id => $('b-' + id);
 function newBatch(files) {
   stopPlay(); Object.assign(batch, { on: true, busy: false, stop: false, open: null, refs: [], items: files.map((file, i) => ({ file, i, name: file.name, state: 'wait' })) });
@@ -407,9 +429,9 @@ const keep = it => { it.snap = Object.fromEntries(KEEP.map(k => [k, st[k]])); it
 function thumb() { const c = document.createElement('canvas'); c.width = 192; c.height = Math.round(192 * st.H / st.W); c.getContext('2d').drawImage(video, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .7); }
 const greySize = () => { const k = 640 / Math.max(st.W, st.H); return [Math.round(st.W * k), Math.round(st.H * k), k]; };
 async function grey() { const [w, h] = greySize(); await seek(st.tKick + st.dt / 2); return Tracker.plane(pixels(w, h), w * h, 4, 'luma'); }
-async function placeNet() { // the goal corners, carried over from a clip filmed from the same spot
+async function placeNet(it) { // the goal corners, carried over from a clip filmed from the same spot
   const [w, h, k] = greySize(), g = await grey();
-  for (const r of batch.refs) { if (r.w !== w || r.h !== h) continue; const M = Tracker.align(r.g, g, w, h); if (M) return Object.fromEntries(Object.entries(r.corners).map(([n, p]) => { const q = Tracker.move(M, p[0] * k, p[1] * k); return [n, [q[0] / k, q[1] / k]]; })); }
+  for (const r of batch.refs) { if (r.w !== w || r.h !== h) continue; const M = Tracker.align(r.g, g, w, h); if (M) { if (it) it.ref = r; } if (M) return Object.fromEntries(Object.entries(r.corners).map(([n, p]) => { const q = Tracker.move(M, p[0] * k, p[1] * k); return [n, [q[0] / k, q[1] / k]]; })); }
   return null;
 }
 async function measureItem(it) {
@@ -418,33 +440,35 @@ async function measureItem(it) {
   it.pic = thumb(); showBatch(); const near = batch.items.filter(a => a.doc && a.snap.W === st.W).map(a => a.snap.rest), C = it.C ||= (await autoFind(near.length && near)).slice(0, 3); let best = null;
   for (const c of C) {
     if (batch.stop) break; Object.assign(st, { pts: [], res: null, sum: null, still: null, corners: null }); if (!await useBallAt(c)) continue;
-    if (st.view === 'goal') { st.corners = await placeNet(); if (!st.corners) { it.state = 'net'; keep(it); it.pic = thumb(); return; } }
-    await measureClip(); keep(it); const n = it.doc ? 100 : (it.snap.res.used || []).length; if (!best || n > best.n) best = { n, snap: it.snap, doc: it.doc, why: it.why }; if (it.doc) break;
+    if (st.view === 'goal') { st.corners = await placeNet(it); if (st.corners) { st.netBy = it.ref.by; st.netFor = netFor(); } else { const g = await findNet(); st.corners = g; if (st.netBy === 'sure') { const [w, h] = greySize(); batch.refs.push(it.ref = { g: await grey(), w, h, by: 'sure', corners: JSON.parse(JSON.stringify(g)) }); } }
+      if (st.netBy !== 'sure' && st.netBy !== 'you') { it.state = 'net'; keep(it); it.pic = thumb(); return; } }
+    await measureClip(); keep(it); const n = it.doc ? 100 : it.why === 'loose' ? 50 - C.indexOf(c) : (it.snap.res.used || []).length; // a real flight that is only too uncertain beats a less likely ball
+    if (!best || n > best.n) best = { n, snap: it.snap, doc: it.doc, why: it.why }; if (it.doc) break;
   }
   if (!best) { st.rest = null; st.tKick = null; keep(it); return; }
   Object.assign(st, best.snap); it.state = 'now'; if (it.doc || best.doc) { await seek(st.tKick + st.dt / 2); it.pic = thumb(); if (!batch.stop) await findFoot(); st.pred = null; } keep(it);
 }
 async function runBatch() {
   if (batch.busy) return; batch.busy = true; batch.stop = false; $('measure').classList.add('locked'); go('batch');
-  for (const it of batch.items) {
-    if (it.state !== 'wait') continue; if (batch.stop) break;
+  for (let round = 0; round < 2; round++) { for (const it of batch.items) {
+    if (it.state !== 'wait') continue; if (batch.stop) break; it.tried = batch.refs.length;
     try { await measureItem(it); } catch (e) { console.error(e); it.state = 'bad'; } busy(); $('measure').classList.add('locked');
-    if (it.state === 'net' && !batch.refs.length) break; // the first clip needs the goal marked before any other can go on
-  }
+  } // a net that was hard to see in one clip may have been found in a later one from the same spot
+    if (batch.stop) break; for (const it of batch.items) if (it.state === 'net' && batch.refs.length > it.tried) it.state = 'wait'; }
   batch.busy = false; $('measure').classList.remove('locked'); showBatch(); const net = batch.items.find(i => i.state === 'net');
   if (net && !batch.stop && (!batch.refs.length || !batch.items.some(i => i.state === 'wait'))) await openItem(net); else { batch.open = null; showBar(); go('batch'); }
 }
 async function netMarked() { // the corners were set by hand: measure this clip, and every other one filmed from the same place
-  const it = batch.open, [w, h] = greySize(); batch.refs.push({ g: await grey(), w, h, corners: JSON.parse(JSON.stringify(st.corners)) });
-  for (const a of batch.items) if (a.state === 'net') a.state = 'wait'; it.state = 'wait'; runBatch();
+  const it = batch.open, [w, h] = greySize(), old = it.ref, r = { g: await grey(), w, h, by: 'you', corners: JSON.parse(JSON.stringify(st.corners)) }; batch.refs = [r, ...batch.refs.filter(o => o !== old)];
+  for (const a of batch.items) if (a.state === 'net' || old && a.ref === old) { a.state = 'wait'; a.ref = null; } it.state = 'wait'; runBatch();
 }
 async function openItem(it) {
   if (batch.busy) return; batch.open = it; const s = it.snap; if (!await openVideo(it.file, it.name, null)) return; if (s) Object.assign(st, s); st.view = batch.view; showBar();
-  if (it.state === 'net') { go('goal'); hint('Drag the four markers to the corners of the goal. Clips filmed from the same spot will use them too.'); return; }
+  if (it.state === 'net') { go('goal'); hint((st.netBy === 'guess' ? 'This may be the net. Check the corners and drag them into place.' : 'Drag the four markers to the corners of the goal.') + ' Clips filmed from the same spot will use them too.'); return; }
   if (it.state === 'ball' || !st.rest) { go('ball'); return; } if (st.res) { st.pred = st.res.error ? null : P.predictor(st.res); showResult(); await seek(st.tKick + .25); go(it.doc ? 'result' : 'track'); } else go('ball');
 }
 function closeItem() { const it = batch.open; stopPlay(); if (it && !batch.busy) { const was = JSON.stringify(it.doc && { ...it.doc, at: 0 }); keep(it); if (it.saved && was !== JSON.stringify(it.doc && { ...it.doc, at: 0 })) it.saved = false; } batch.open = null; showBar(); showBatch(); go('batch'); }
-function showBar() { const it = batch.on && !batch.busy && batch.open; $('batch-bar').hidden = !it; if (it) $('batch-name').textContent = `Clip ${it.i + 1} of ${batch.items.length}: ${it.name}`; $('go-track').textContent = it && it.state === 'net' ? 'Use these corners' : 'Track the ball'; }
+function showBar() { const it = batch.on && !batch.busy && batch.open; $('batch-bar').hidden = !it; if (it) $('batch-name').textContent = `Clip ${it.i + 1} of ${batch.items.length}: ${it.name}`; $('go-track').textContent = it && (it.state === 'net' || st.netBy === 'you' && it.ref) ? 'Use these corners' : 'Track the ball'; }
 const STATE = { wait: 'Waiting', now: 'Measuring', net: 'Mark the goal in this clip', ball: 'No ball found. Open it and tap the ball', bad: 'This clip could not be read' };
 function showBatch() {
   if (!batch.on) return; const L = batch.items, ok = L.filter(i => i.doc), left = L.filter(i => i.state === 'wait').length, ready = ok.filter(i => i.foot && !i.saved), noFoot = ok.filter(i => !i.foot).length;

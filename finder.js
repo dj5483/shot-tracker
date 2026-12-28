@@ -6,6 +6,7 @@
   'use strict';
   const T = typeof module !== 'undefined' && module.exports ? require('./tracker.js') : root.Tracker;
 
+  const SURE = 1.05; // score of a find that needs no second opinion
   function middle(frames, idx, N, spread) { // per-value median of a few frames, and how much each value moved
     const n = idx.length, F = idx.map(i => frames[i].p), out = new Uint8Array(N), a = new Uint8Array(n);
     for (let p = 0; p < N; p++) { for (let i = 0; i < n; i++) { const v = F[i][p]; let j = i; while (j > 0 && a[j - 1] > v) { a[j] = a[j - 1]; j--; } a[j] = v; } out[p] = a[n >> 1]; if (spread) spread[p] = a[n - 1 - (n > 4 ? 1 : 0)] - a[n > 4 ? 1 : 0]; }
@@ -50,6 +51,39 @@
       const ts = g.L.map(c => c.t), good = g.L.slice().sort((p, q) => q.s - p.s).slice(0, 3); return { x: g.x, y: g.y, d: good.reduce((s, c) => s + c.d, 0) / good.length, t: Math.max(...ts), t0: Math.min(...ts), score: g.s + 0.12 * Math.min(3, g.L.length - 1) }; }).filter(g => g.score > 0.3).sort((p, q) => q.score - p.score).slice(0, 5);
   }
 
+  /* Round things whose colour differs from the ground all the way round, in one picture: a ball by its looks alone */
+  function rounded(p, w, h, stride) {
+    const long = Math.max(w, h), all = [], ways = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15].map(i => [Math.cos(i * Math.PI / 8), Math.sin(i * Math.PI / 8)]);
+    for (let d = Math.max(6, 0.01 * long); d < 0.09 * long; d *= 1.15) {
+      const r = d / 2, st = Math.max(1, Math.round(d / 8)), a = 0.78 * r, b = 1.3 * r + 0.6, off = q => ways.map(([c, s]) => (Math.round(q * s) * w + Math.round(q * c)) * stride), In = off(a), Out = off(b), m = Math.ceil(b + 1);
+      for (let y = Math.max(m, Math.ceil(0.3 * h)); y < h - m; y += st) for (let x = m; x < w - m; x += st) {
+        const o = (y * w + x) * stride; let bad = 0; for (let i = 0; i < 4; i++) { const u = o + In[i], v = o + Out[i]; if (Math.abs(p[u] - p[v]) + Math.abs(p[u + 1] - p[v + 1]) + Math.abs(p[u + 2] - p[v + 2]) < 20) bad++; } if (bad > 1) continue;
+        let R = 0, G = 0, B = 0, RR = 0; for (let i = 0; i < 16; i++) { const v = o + Out[i], r = p[v], g = p[v + 1], c = p[v + 2]; R += r; G += g; B += c; RR += r * r + g * g + c * c; } R /= 16; G /= 16; B /= 16; const sd = Math.sqrt(Math.max(0, RR / 16 - R * R - G * G - B * B)); if (sd > 45) continue; // plain ground around it
+        let n = 0, sum = 0; const T = Math.max(26, 1.5 * sd); for (let i = 0; i < 16; i++) { const u = o + In[i], e = Math.hypot(p[u] - R, p[u + 1] - G, p[u + 2] - B); if (e > T) n++; sum += Math.min(e, 120); if (i - n > 2) break; }
+        if (n >= 13) all.push({ x: x + 0.5, y: y + 0.5, d, s: (n / 16) ** 3 * Math.min(1, sum / 16 / 90) * (1 - sd / 90) }); } }
+    all.sort((u, v) => v.s - u.s); const out = []; for (const c of all) { const o = out.find(o => c.d > 1.5 * o.d && Math.hypot(o.x - c.x, o.y - c.y) + o.d / 2 < 0.62 * c.d); if (o && c.s > 0.55 * (o.s0 || o.s)) { Object.assign(o, { x: c.x, y: c.y, d: c.d, s0: o.s0 || o.s }); continue; } // a patch on the ball, and then the ball
+      if (out.every(o => Math.hypot(o.x - c.x, o.y - c.y) > 0.6 * Math.max(o.d, c.d))) out.push(c); if (out.length >= 12) break; } return out;
+  }
+  /* The same answer as findBalls, by shape and colour: round things that sit still for a while and then leave.
+     Slower to be sure, but it copes with a phone that moves and a kicker who stays in the way. */
+  function byLooks(frames, w, h, stride) {
+    const n = frames.length, out = []; if (n < 8) return out; const dt = (frames[n - 1].t - frames[0].t) / (n - 1), k = Math.max(1, Math.round(0.35 / dt));
+    for (let i = 0; i < n - k; i += k) for (const c of rounded(frames[i].p, w, h, stride)) {
+      const l = leaves(frames, w, h, stride, { ...c, t0: frames[i].t + 0.25 + dt / 2 }), t = frames[l.i].t; if (t - frames[i].t < 0.15 || frames[n - 1].t - t < 0.3) continue; // never moved, or never left
+      const x = c.x + l.dx, y = c.y + l.dy, g = out.find(g => Math.abs(g.t - t) < 0.2 && Math.hypot(g.x - x, g.y - y) < 0.5 * g.d); if (g) { g.n++; g.first ||= i === 0; if (c.s > g.s) Object.assign(g, { s: c.s, d: c.d }); } else out.push({ x, y, d: c.d, s: c.s, n: 1, t, t0: t, first: i === 0 }); }
+    // a foot can stand still and leave too, but the ball is mostly there from the start
+    return out.map(g => ({ x: g.x, y: g.y, d: g.d, t: g.t, t0: g.t0, score: 0.25 + 0.6 * g.s + 0.05 * Math.min(4, g.n) + (g.first ? 0.12 : 0), looks: true })).filter(g => g.score > 0.5).sort((a, b) => b.score - a.score).slice(0, 5);
+  }
+
+  /* Both ways together. The slower one is only asked when the first is not sure. */
+  function search(frames, w, h, stride) {
+    const A = findBalls(frames, w, h, stride); if (A.length && A[0].score > SURE && (A.length < 2 || A[0].score - A[1].score > 0.1)) return A;
+    const L = byLooks(frames, w, h, stride); for (const b of L) { const a = A.find(a => Math.abs(a.t - b.t) < 0.45 && Math.hypot(a.x - b.x, a.y - b.y) < 0.6 * Math.max(a.d, b.d)); if (a) { if (b.d > 1.4 * a.d && a.score < 0.7) a.d = b.d; a.score += 0.4 * b.score + 0.05; a.both = true; // a weak find may have been only a patch of the ball
+      } else A.push(b); }
+    for (const a of A) if (!a.both && !a.looks) a.score *= 0.85; // seen by one way only
+    return A.sort((a, b) => b.score - a.score).slice(0, 5);
+  }
+
   /* Last frame in which the ball still sits at c, from all frames near the time it left. The place is
      followed as the phone drifts. Returns {i, x, y}: the frame's index and where the ball is then. */
   function leaves(frames, w, h, stride, c) {
@@ -61,6 +95,6 @@
       if (b < 42) { last = { i, x: last.x + bx, y: last.y + by }; gone = 0; } else if (frames[i].t - frames[last.i].t > 0.45) break; }
     return { ...last, dx: last.x - x, dy: last.y - y };
   }
-  const api = { findBalls, leaves, differs, rounds };
+  const api = { search, findBalls, byLooks, rounded, leaves, differs, rounds };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Finder = api;
 })(typeof self !== 'undefined' ? self : this);

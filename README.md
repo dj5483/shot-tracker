@@ -15,12 +15,12 @@ Saved shots go to the browser's local storage, or to the viewer's private storag
 ## How it measures
 
 1. The person enters the player's height and the ball size, and marks the ball, the player's head and feet, and the goal's four inside corners.
-2. `finder.js` finds the resting ball and the kick without a tap, and `tracker.js` follows the ball in each frame by brightness and color against a still background.
+2. `finder.js` finds the resting ball and the kick without a tap: by what changes when the ball leaves, and by its round shape and color. `net.js` finds the goal from its mesh, its frame and where the ball stands. People can drag anything that is off. Then `tracker.js` follows the ball in each frame by brightness and color against a still background.
 3. `engine.js` solves the camera position and a ball flight (gravity, drag, spin) that best match the marks, the tracked path and how the ball shrinks as it flies off. It tries the standard goal sizes and works out the distance.
 4. `pipeline.js` joins the two and hides any stat the clip can't support.
 5. `kicking-foot/` reads the player's pose to tell left from right.
 
-Pick several clips to measure them as a batch. The sizes are entered once, and the goal corners are marked once for each place the phone stood.
+Pick several clips to measure them as a batch. The sizes are entered once, and the app finds the goal in each place the phone stood. It asks for the corners only when it isn't sure.
 
 A speed is shown, with its range, until its standard error passes 25%.
 
@@ -36,6 +36,7 @@ If the goal size is worked out and not certain, curve and placement stay hidden 
 - `node test/height.js 20 1`: simulated shots with only the player's height and ball size known.
 - `node test/free.js 40`: simulated shots with no goal in view.
 - `node test/clips.js FOLDER tapped`: drawn clips with known values (needs ffmpeg). `VIEW=free PHONE=1` measures them as if there were no goal.
+- `node test/net.js FOLDER`: finds the goal corners with no taps on the same clips.
 - `node test/find.js FOLDER`: finds the ball and the kick with no taps on the same clips.
 - `node tools/measure-clip.js clip.mp4 setup.json`: measures one clip without the page.
 
