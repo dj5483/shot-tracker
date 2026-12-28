@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Shot Tracker</title>
+<meta name="claude:search" content="A soccer shot measuring app. Record or upload a clip from one still phone, enter the player’s height and ball size, mark the ball and goal, and it tracks the ball and shows speed in mph, lift angle, curve and where the ball crossed the goal, with the path drawn over the video. Keeps stats for the left and right foot. Green pitch look, video on the left and steps on the right.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css"></head><body>
+<header><h1>Shot Tracker</h1><nav aria-label="Views"><button id="nav-measure" aria-current="page">Measure</button><button id="nav-shots">My shots</button></nav></header>
+<main id="measure">
+  <section class="stage" aria-label="Video">
+    <div id="frame"><video id="video" playsinline muted preload="auto"></video><canvas id="over" tabindex="0" aria-label="Video frame with the marks and the ball path"></canvas><p id="busy" role="status" hidden></p></div>
+    <div class="transport">
+      <button id="play">Play</button><button id="back1" aria-label="Back one frame">&minus;1</button><input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Position in the clip"><button id="fwd1" aria-label="Forward one frame">+1</button><output id="clock">0.000 s</output>
+    </div>
+    <p id="hint"></p>
+  </section>
+  <section class="panel">
+    <ol id="steps"></ol>
+    <div data-step="clip">
+      <h2>Choose a clip</h2>
+      <div class="row"><label class="btn main">Record a shot<input id="record" type="file" accept="video/*" capture="environment"></label><label class="btn">Upload a clip<input id="upload" type="file" accept="video/*,.mov,.mp4,.webm"></label></div>
+      <p>For the best numbers, record in your camera app at 1080p and 60 fps, then upload. Recording from this page can come out at a lower quality on some iPhones.</p>
+      <fieldset><legend>How was it filmed?</legend>
+        <label class="pick"><input type="radio" name="view" id="view-goal" value="goal" checked><span><b>Behind the ball, goal in view</b>All four stats</span></label>
+        <label class="pick"><input type="radio" name="view" id="view-side" value="side"><span><b>From the side</b>Speed and lift only</span></label></fieldset>
+      <ul class="tips"><li>Keep the phone completely still, on a tripod or a bag.</li><li>Stand it about 6 yards behind the ball and 2 yards to the side, away from the run-up.</li><li>Film at 1x zoom, with the player’s head and feet in view near the ball.</li><li>Get the ball and all four goal corners in the picture.</li></ul>
+      <h3>Try a sample</h3><div id="samples" class="row"></div>
+      <p class="small">The samples are drawn by computer, so their real speed, lift, curve and placement are known.</p>
+    </div>
+    <div data-step="ball" hidden>
+      <h2>Mark the ball and the kick</h2>
+      <p>Find a frame where the ball is sitting still, then tap the ball in the picture. Drag the ring to fit its edge.</p>
+      <div class="grid2"><label>Ball size<select id="ball-size"><option value="5">Size 5 (age 13 and up)</option><option value="4">Size 4 (ages 8 to 12)</option><option value="3">Size 3 (under 8)</option><option value="2">Size 2 (small)</option><option value="1">Size 1 (mini or skills ball)</option><option value="custom">Other, enter it</option></select></label>
+      <label id="circ-wrap" hidden>Distance around the ball<span class="unit"><input id="ball-circ" type="number" min="12" max="40" step="0.1" value="27.5" inputmode="decimal">in</span></label></div>
+      <p id="ball-note" class="small"></p>
+      <label>Ring size<input id="ring" type="range" min="6" max="200" step="0.5" value="40"></label>
+      <div class="kick"><p>Kick at <b id="kick-at">not set</b></p><div class="row"><button id="find-kick">Find the kick</button><button id="set-kick">Use this frame</button></div><p class="small">The right frame is the last one before the ball moves.</p></div>
+      <button class="main" data-next>Next</button>
+    </div>
+    <div data-step="player" hidden>
+      <h2>Add the player’s height</h2>
+      <p>The app uses it to work out the size of the goal, so you don’t have to measure one.</p>
+      <div class="pair"><label>Feet<span class="unit"><input id="tall-ft" type="number" min="2" max="7" step="1" inputmode="numeric" required>ft</span></label><label>Inches<span class="unit"><input id="tall-in" type="number" min="0" max="11.9" step="0.5" value="0" inputmode="decimal">in</span></label></div>
+      <p>Now find a frame where the player stands tall near the ball, with head and feet in view. Drag one marker to the top of the head and the other to the ground under the feet.</p>
+      <p id="tall-note" class="small" role="status"></p>
+      <button class="main" data-next>Next</button>
+    </div>
+    <div data-step="goal" hidden>
+      <div id="goal-form"><h2>Mark the goal</h2>
+      <p>Drag each marker to the inside corner of the goal, where the post meets the ground or the crossbar.</p>
+      <label>Goal size<select id="goal-size"></select></label>
+      <div id="goal-custom" class="pair" hidden><label>Width<span class="unit"><input id="goal-w" type="number" min="3" max="30" step="0.1" value="24" inputmode="decimal">ft</span></label><label>Height<span class="unit"><input id="goal-h" type="number" min="2" max="10" step="0.1" value="8" inputmode="decimal">ft</span></label></div>
+      <p class="small">The distance from the ball to the goal comes from the ball size and the player’s height. Film at 1x zoom, or it will be wrong.</p>
+      <details><summary>I know the exact distance</summary><label>Ball to goal line<span class="unit"><input id="dist" type="number" min="1" max="60" step="0.1" placeholder="Worked out" inputmode="decimal"><select id="dist-unit" aria-label="Unit"><option value="0.9144">yd</option><option value="0.3048">ft</option><option value="1">m</option></select></span></label><p class="small">Optional. It makes the speed about twice as exact. A penalty spot is 12 yards out.</p></details></div>
+      <div id="ref-form" hidden><h2>Set the scale</h2>
+      <p>Drag the two ends onto something with a length you know. It must be as far from the phone as the ball is.</p>
+      <div class="row"><button id="ref-player">Use the player</button><button id="ref-ball">Use the ball</button><button id="ref-post">Use a goal post</button></div>
+      <label>Real length<span class="unit"><input id="ref-len" type="number" min="0.2" max="60" step="0.01" value="0.72" inputmode="decimal">ft</span></label></div>
+      <button class="main" id="go-track">Track the ball</button>
+    </div>
+    <div data-step="track" hidden>
+      <h2>Check the path</h2>
+      <p id="track-note"></p>
+      <p>Step through the frames. If a ring is off the ball, drag it or tap the ball. Each fix updates the result.</p>
+      <div class="row"><button id="prev-pt">Previous point</button><button id="next-pt">Next point</button><button id="del-pt">Remove this point</button><button id="undo">Undo</button></div>
+      <fieldset><legend>Did the ball leave the ground?</legend><div class="seg"><label><input type="radio" name="roll" id="roll-auto" value="auto" checked><span>Work it out</span></label><label><input type="radio" name="roll" id="roll-air" value="air"><span>In the air</span></label><label><input type="radio" name="roll" id="roll-ground" value="ground"><span>Along the ground</span></label></div></fieldset>
+      <label>Clip speed<select id="slow"><option value="1">Normal speed</option><option value="2">Slowed 2 times</option><option value="4">Slowed 4 times (120 fps slo-mo)</option><option value="8">Slowed 8 times (240 fps slo-mo)</option></select></label>
+      <div class="row"><button class="main" data-next>See the result</button><button id="retrack">Track again</button></div>
+    </div>
+    <div data-step="result" hidden>
+      <div id="alerts"></div>
+      <dl id="stats"></dl>
+      <div class="pics"><figure><svg id="face" role="img" aria-label="Where the ball crossed the goal"></svg><figcaption id="face-cap"></figcaption></figure><figure><svg id="plan" role="img" aria-label="The path seen from above"></svg><figcaption>From above. Dashed: no curve.</figcaption></figure></div>
+      <div class="foot"><h3>Kicking foot</h3><div class="seg"><label><input type="radio" name="foot" id="foot-L" value="L"><span>Left</span></label><label><input type="radio" name="foot" id="foot-R" value="R"><span>Right</span></label></div><p id="foot-note" class="small"></p><button id="find-foot">Work out the foot from the video</button></div>
+      <button class="main" id="save">Save to my shots</button><p id="save-note" class="small" role="status"></p>
+      <div id="known"></div>
+      <details><summary>How far to trust these numbers</summary><p>Every number is an estimate from one camera. The app works out the goal size, the distance and where the phone was from the player’s height, the ball size and the goal corners. Then it finds the ball flight, with gravity, air drag and spin, that best matches the tracked path. The range under each number is where the true value should fall about 9 times in 10, if the marks, the height and the goal size are right.</p><p>Placement is the firmest, because the ball is measured against the goal itself. Speed is the loosest, because it depends on the distance to the goal. In simulated shots the app picked the right goal size about 8 times in 10, so check it. Typing in the real distance makes the speed firmer. If a clip can't support a number, the app leaves it out and says why.</p><p>The speed, lift, curve and placement have been tested on computer-drawn clips only. Real clips may do worse.</p><p>The kicking foot is read from the player’s pose. In a small test on real kicks filmed from behind it never picked the wrong foot without asking, but it can be fooled, so check it.</p></details>
+    </div>
+  </section>
+</main>
+<main id="shots" hidden></main>
+<script src="engine.js"></script><script src="tracker.js"></script><script src="pipeline.js"></script><script src="app.js"></script>
+</body></html>

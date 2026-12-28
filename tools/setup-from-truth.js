@@ -1,0 +1,4 @@
+// Turns a truth file into the setup a person would enter, with tap-sized errors
+const fs=require('fs');let sd=+(process.argv[4]||3);const rn=()=>(sd=(sd*16807)%2147483647)/2147483647-.5;for(let i=0;i<9;i++)rn();
+const t=JSON.parse(fs.readFileSync(process.argv[2])),j=(p,e)=>p.map(v=>+(v+rn()*2*e).toFixed(1));
+fs.writeFileSync(process.argv[3],JSON.stringify({view:t.view,ballSize:t.size,goal:process.argv[5]==='known'?t.goal:null,...(process.argv[5]==='known'?{distM:+t.dist.toFixed(2)}:{}),player:{feet:j(t.player.feet,4),head:j(t.player.head,4),heightM:+(t.player.heightM+rn()*.02).toFixed(3)},corners:Object.fromEntries(Object.entries(t.corners).map(([k,p])=>[k,j(p,2)])),rest:{x:t.rest.x+rn()*2,y:t.rest.y+rn()*2,d:t.rest.d*(1+rn()*.06)},kickT:Math.floor(t.t0*60)/60,ref:{px:Math.hypot(t.player.feet[0]-t.player.head[0],t.player.feet[1]-t.player.head[1])*(1+rn()*.03),m:t.player.heightM,sd:.03}}));

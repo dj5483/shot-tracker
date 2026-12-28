@@ -1,0 +1,202 @@
+/* Ball tracker: finds small moving blobs against a still background, then picks the chain of
+   blobs that moves like a kicked ball. Works on grayscale frames in plain arrays, so it runs
+   the same in the page and in Node. */
+(function (root) {
+  'use strict';
+  function background(frames, w, h) { // per-pixel median of up to 11 frames spread over the clip
+    const n = Math.min(11, frames.length), pick = [], out = new Uint8Array(w * h), a = new Uint8Array(n);
+    for (let i = 0; i < n; i++) pick.push(frames[Math.round(i * (frames.length - 1) / Math.max(1, n - 1))].g);
+    const m = n >> 1;
+    for (let p = 0; p < out.length; p++) {
+      for (let i = 0; i < n; i++) { const v = pick[i][p]; let j = i; while (j > 0 && a[j - 1] > v) { a[j] = a[j - 1]; j--; } a[j] = v; }
+      out[p] = a[m];
+    }
+    return out;
+  }
+
+  // Blobs that differ from the background, no larger than the ball can look (dMax). A strong
+  // difference starts a blob and a weaker one extends it, so the shaded side of the ball counts.
+  function blobs(g, bg, w, h, thr, low, dMin, dMax, buf) {
+    const mask = buf.mask, stack = buf.stack, L = buf.left, R = buf.right, out = [];
+    let on = 0;
+    for (let p = 0; p < mask.length; p++) { const d = Math.abs(g[p] - bg[p]); mask[p] = d > thr ? 2 : d > low ? 1 : 0; on += d > thr; }
+    if (on > mask.length * 0.5) return null; // the whole picture changed: the camera moved
+    const cap = Math.ceil(dMax * dMax * 7);
+    for (let y = 1; y < h - 1; y++) for (let x = 1, p = y * w + 1; x < w - 1; x++, p++) {
+      if (mask[p] !== 2) continue;
+      let sp = 0, n = 0, sw = 0, x0 = x, x1 = x, y0 = y, y1 = y, dark = 0, many = false;
+      stack[sp++] = p; mask[p] = 3;
+      while (sp) {
+        const q = stack[--sp], qx = q % w, qy = (q - qx) / w, dv = g[q] - bg[q];
+        if (n++ === 0) { L[qy] = R[qy] = qx; }
+        sw += Math.abs(dv); if (dv < 0) dark++;
+        if (qx < x0) x0 = qx; if (qx > x1) x1 = qx;
+        if (qy < y0) { for (let r = qy; r < y0; r++) { L[r] = 1e6; R[r] = -1; } y0 = qy; } if (qy > y1) { for (let r = y1 + 1; r <= qy; r++) { L[r] = 1e6; R[r] = -1; } y1 = qy; }
+        if (qx < L[qy]) L[qy] = qx; if (qx > R[qy]) R[qy] = qx;
+        if (n > cap) many = true;
+        if (qx < 1 || qy < 1 || qx > w - 2 || qy > h - 2) continue;
+        for (let k = -1; k <= 1; k++) for (let j = -1; j <= 1; j++) { const r = q + k * w + j; if (mask[r] === 1 || mask[r] === 2) { mask[r] = 3; stack[sp++] = r; } }
+      }
+      if (many) continue;
+      let a = 0, sx = 0, sy = 0; // area and centre of the filled outline
+      for (let r = y0; r <= y1; r++) if (R[r] >= 0) { const c = R[r] - L[r] + 1; a += c; sx += c * (R[r] + L[r]) / 2; sy += c * r; }
+      if (a < Math.max(3, 0.18 * dMin * dMin) || a > cap) continue;
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1, lo = Math.min(bw, bh), hi = Math.max(bw, bh);
+      if (lo > dMax * 1.7 || hi > dMax * 4.5) continue;
+      out.push({ x: sx / a + 0.5, y: sy / a + 0.5, d: Math.sqrt(4 * a / Math.PI), n, fill: a / (bw * bh), c: sw / n, dark: dark / n, flat: bw / bh });
+    }
+    return out;
+  }
+  // A shadow only darkens what is under it, and lies flat on the ground
+  const shadowy = c => c.dark > 0.93 ? (c.flat > 1.35 ? 1 : 0.5) : 0;
+
+  /* o: frames [{t,g}], w, h, rest {x,y,d}, kick (time), dEnd smallest expected size, metresPerPx at rest,
+     grows (side view: size stays level). Returns {pts, cands, bg, moved} */
+  function track(o) {
+    const { frames, w, h, rest } = o, bg = background(frames, w, h);
+    const buf = { mask: new Uint8Array(w * h), stack: new Int32Array(w * h), left: new Int32Array(h), right: new Int32Array(h) };
+    // noise level from a sparse sample of differences
+    const mid = frames[frames.length >> 1].g, ds = []; for (let p = 0; p < w * h; p += 97) ds.push(Math.abs(mid[p] - bg[p]));
+    ds.sort((a, b) => a - b); const nz = ds[ds.length >> 1], thr = Math.max(16, 5 * nz + 8), low = Math.max(9, 3 * nz + 4);
+    const dMin = Math.min(o.dEnd, rest.d), dMax = rest.d * 1.15;
+    const cands = frames.map(f => blobs(f.g, bg, w, h, thr, low, dMin, dMax, buf)), moved = cands.filter(c => !c).length;
+    const L = frames.map((f, i) => ({ t: f.t, c: (cands[i] || []).filter(c => Math.hypot(c.x - rest.x, c.y - rest.y) > 0.6 * rest.d) }));
+    let link = chain(L, o, dMin);
+    // A ball in the air and its shadow both move like a kick. Look for a second chain, and if one
+    // runs above the other, the upper one is the ball.
+    if (link.length) {
+      const mine = new Set(link.map(q => q.c)), two = chain(L.map(f => ({ t: f.t, c: f.c.filter(c => !mine.has(c) && shadowy(c) < 1) })), o, dMin);
+      const at = new Map(link.map(q => [q.i, q])), both = two.filter(q => at.has(q.i)), dark = l => l.reduce((s, q) => s + shadowy(q.c), 0) / l.length;
+      if (two.length >= 6 && both.length >= Math.max(5, link.length * 0.4) && both.filter(q => q.y < at.get(q.i).y - 0.3 * q.d).length > both.length * 0.8 && dark(link) > 0.4 && dark(two) < dark(link) - 0.2) link = two;
+    }
+    return { pts: link, cands: L, bg, moved: moved > frames.length * 0.3, thr, shadow: link.length ? link.reduce((s, q) => s + shadowy(q.c), 0) / link.length : 0 };
+  }
+
+  function chain(L, o, dMin) {
+    const { rest, kick } = o, D = rest.d, perM = D / (2 * o.ballR), start = L.findIndex(f => f.t > kick - 0.04);
+    if (start < 0) return [];
+    const fd = o.frameDt, VMAX = 42; // m/s, a little above the hardest recorded shots
+    let live = [], done = [];
+    const maxMiss = Math.max(4, Math.round(0.09 / fd));
+    // the kicker can hide the ball for a while, so a chain may begin late
+    const lateFrames = Math.round(0.3 / fd);
+    for (let i = start; i < L.length; i++) {
+      const f = L[i], next = [];
+      for (const s of live) {
+        const dt = f.t - s.t, px = s.x + s.vx * dt, py = s.y + s.vy * dt + 0.5 * s.ay * dt * dt, sp = Math.hypot(s.vx, s.vy);
+        const gate = s.len < 3 ? 0.55 * sp * dt + 0.6 * s.d + 2 : 0.22 * sp * dt + 0.35 * s.d + 2.5;
+        for (const c of f.c) {
+          const e = Math.hypot(c.x - px, c.y - py) / gate; if (e > 1) continue;
+          const g = Math.abs(Math.log(c.d / s.d)); if (g > 0.75) continue;
+          if (c.d > s.d * 1.35 + 3) continue;
+          const nvx = (c.x - s.x) / dt, nvy = (c.y - s.y) / dt, a = s.len < 3 ? 0.8 : 0.45;
+          const pts = { prev: s.pts, i, c };
+          next.push({ x: c.x, y: c.y, t: f.t, d: s.d + (c.d - s.d) * 0.4, vx: s.vx + (nvx - s.vx) * a, vy: s.vy + (nvy - s.vy) * a, ay: 0, len: s.len + 1, miss: 0, pts,
+            score: s.score + 1 - 0.55 * shadowy(c) - 0.45 * e * e - 0.5 * g * g + 0.15 * Math.min(1, c.fill) });
+        }
+        if (s.miss < maxMiss) next.push({ ...s, miss: s.miss + 1, score: s.score - 0.35 }); else done.push(s);
+      }
+      if (i - start < lateFrames) for (const c of f.c) {
+        const dt = Math.max(fd * 0.5, f.t - kick + fd), dist = Math.hypot(c.x - rest.x, c.y - rest.y);
+        if (dist > VMAX * dt * perM + D || c.d > D * 1.5) continue;
+        // a chain starts at the resting ball: its first speed comes from the time since the kick
+        next.push({ x: c.x, y: c.y, t: f.t, d: c.d, vx: (c.x - rest.x) / dt, vy: (c.y - rest.y) / dt, ay: 0, len: 1, miss: 0, pts: { prev: null, i, c }, score: 0.6 - 0.5 * shadowy(c) - 0.05 * (i - start) });
+      }
+      // keep the best few chains ending at each blob, then the best overall
+      next.sort((a, b) => b.score - a.score);
+      const per = new Map(); live = [];
+      for (const s of next) { const k = Math.round(s.x) + ':' + Math.round(s.y) + ':' + s.miss, n = per.get(k) || 0; if (n < 4) { per.set(k, n + 1); live.push(s); } if (live.length >= 400) break; }
+    }
+    done.push(...live);
+    let best = null;
+    for (const s of done) {
+      const first = (() => { let p = s.pts; while (p.prev) p = p.prev; return p; })();
+      const go = Math.hypot(s.pts.c.x - first.c.x, s.pts.c.y - first.c.y) / D; // a ball travels; a twitching leg does not
+      const v = s.score + Math.min(6, go * 1.2); if (s.len >= 5 && (!best || v > best.v)) best = { v, s };
+    }
+    if (!best) return [];
+    const out = []; for (let p = best.s.pts; p; p = p.prev) out.push({ t: L[p.i].t, x: p.c.x, y: p.c.y, d: p.c.d, i: p.i, c: p.c });
+    return out.reverse();
+  }
+
+  /* Second pass: given where the fitted flight says the ball should be, take the nearest blob in
+     each frame. Fills gaps and drops blobs that were not the ball. */
+  function refine(cands, predict, t0, t1, tol) {
+    const out = [];
+    cands.forEach((f, i) => {
+      if (f.t < t0 || f.t > t1) return;
+      const p = predict(f.t); if (!p) return;
+      let b = null, bd = tol(p);
+      for (const c of f.c) { const e = Math.hypot(c.x - p.x, c.y - p.y); const round = c.flat > 0.75 && c.flat < 1.33, big = p.d > 12; // a clipped or merged ball has its centre in the wrong place
+        if (e < bd && c.d < p.d * (big && round ? 1.4 : 2) + 3 && c.d > p.d * (big ? 0.8 : 0.4)) { bd = e; b = c; } }
+      if (b) out.push({ t: f.t, x: b.x, y: b.y, d: b.d, i });
+    });
+    return out;
+  }
+
+  /* How far the picture shifted between two frames near a point: block matching, in pixels */
+  function shift(a, b, w, h, x, y, r = 14, s = 10) {
+    x = Math.round(Math.max(r + s, Math.min(w - r - s - 1, x))); y = Math.round(Math.max(r + s, Math.min(h - r - s - 1, y)));
+    let best = Infinity, bx = 0, by = 0, zero = 0;
+    for (let dy = -s; dy <= s; dy++) for (let dx = -s; dx <= s; dx++) {
+      let e = 0; for (let j = -r; j <= r; j += 2) for (let i = -r; i <= r; i += 2) e += Math.abs(a[(y + j) * w + x + i] - b[(y + j + dy) * w + x + i + dx]);
+      if (!dx && !dy) zero = e; if (e < best) { best = e; bx = dx; by = dy; }
+    }
+    return best < zero * 0.7 ? [bx, by] : [0, 0];
+  }
+
+  /* How far the picture wanders over the clip, in pixels: the largest total shift from the first
+     frame, taken from the well-marked patches of the picture so that a moving player can't sway it. */
+  function wander(frames, w, h) {
+    const a = frames[0].g, spots = [], nx = 10, ny = 6, r = 14;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const x = Math.round((i + 0.5) * w / nx), y = Math.round((j + 0.5) * h / ny); if (x < r + 12 || y < r + 12 || x > w - r - 13 || y > h - r - 13) continue;
+      let A = 0, B = 0, C = 0; for (let v = -r; v <= r; v += 2) for (let u = -r; u <= r; u += 2) { const p = (y + v) * w + x + u, gx = a[p + 1] - a[p - 1], gy = a[p + w] - a[p - w]; A += gx * gx; B += gx * gy; C += gy * gy; }
+      spots.push({ x, y, q: (A + C) / 2 - Math.hypot((A - C) / 2, B) }); // detail in both directions
+    }
+    spots.sort((p, q) => q.q - p.q); const use = spots.slice(0, 15), mid = v => v.sort((p, q) => p - q)[v.length >> 1]; if (use.length < 5) return 0;
+    const steps = Math.min(8, frames.length - 1); let X = 0, Y = 0, far = 0, last = a;
+    for (let k = 1; k <= steps; k++) { const g = frames[Math.round(k * (frames.length - 1) / steps)].g, sh = use.map(p => shift(last, g, w, h, p.x, p.y)); X += mid(sh.map(v => v[0])); Y += mid(sh.map(v => v[1])); far = Math.max(far, Math.hypot(X, Y)); last = g; }
+    return far;
+  }
+
+  /* One brightness plane per frame. min(R,G,B) makes a white ball stand out from grass, sky and
+     its own shadow; a coloured ball may show better in red or in plain brightness. */
+  function plane(px, n, stride, mode) {
+    const g = new Uint8Array(n);
+    if (mode === 'red') for (let i = 0, j = 0; i < n; i++, j += stride) g[i] = px[j];
+    else if (mode === 'luma') for (let i = 0, j = 0; i < n; i++, j += stride) g[i] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;
+    else for (let i = 0, j = 0; i < n; i++, j += stride) { const a = px[j], b = px[j + 1], c = px[j + 2]; g[i] = a < b ? (a < c ? a : c) : b < c ? b : c; }
+    return g;
+  }
+  function pickPlane(px, w, h, stride, rest) { // the plane in which the resting ball differs most from its surroundings
+    let best = ['min', 0];
+    for (const mode of ['min', 'red', 'luma']) {
+      const g = plane(px, w * h, stride, mode), a = [], b = [], r = rest.d / 2;
+      for (let y = Math.max(0, Math.floor(rest.y - 2 * r)); y < Math.min(h, rest.y + 2 * r); y++) for (let x = Math.max(0, Math.floor(rest.x - 2 * r)); x < Math.min(w, rest.x + 2 * r); x++) { const e = Math.hypot(x - rest.x, y - rest.y); if (e < r * 0.8) a.push(g[y * w + x]); else if (e > r * 1.3) b.push(g[y * w + x]); }
+      if (!a.length || !b.length) continue; b.sort((p, q) => p - q); const m = b[b.length >> 1], v = a.reduce((s, x) => s + Math.abs(x - m), 0) / a.length;
+      if (v > best[1] * 1.15) best = [mode, v];
+    }
+    return best[0];
+  }
+
+  /* The resting ball's outline, measured near where it was tapped. Returns null if nothing round
+     of about that size is there (a foot in the way, or no contrast). */
+  function outline(g, w, h, rest) {
+    const r = rest.d / 2, x0 = Math.max(0, Math.floor(rest.x - 2.1 * r)), x1 = Math.min(w - 1, Math.ceil(rest.x + 2.1 * r)), y0 = Math.max(0, Math.floor(rest.y - 2.1 * r)), y1 = Math.min(h - 1, Math.ceil(rest.y + 2.1 * r)), ring = [], inn = [];
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const e = Math.hypot(x + .5 - rest.x, y + .5 - rest.y) / r; if (e > 1.5 && e < 2.1) ring.push(g[y * w + x]); else if (e < 0.7) inn.push(g[y * w + x]); }
+    if (ring.length < 20 || inn.length < 8) return null;
+    ring.sort((a, b) => a - b); inn.sort((a, b) => a - b); const bg = ring[ring.length >> 1], hi = inn[Math.floor(inn.length * 0.8)], c = hi - bg; if (Math.abs(c) < 35) return null;
+    let a = 0, sx = 0, sy = 0, lo = 1e9, up = -1;
+    for (let y = y0; y <= y1; y++) { let l = null, m = null; // each row's outer edges, to a fraction of a pixel
+      const v = x => (g[y * w + x] - bg) / c, in_ = x => Math.hypot(x + .5 - rest.x, y + .5 - rest.y) < 1.4 * r;
+      for (let x = x0 + 1; x <= x1; x++) if (in_(x) && v(x) >= 0.5 && v(x - 1) < 0.5) { l = x + .5 - (v(x) - 0.5) / (v(x) - v(x - 1)); break; }
+      for (let x = x1 - 1; x >= x0; x--) if (in_(x) && v(x) >= 0.5 && v(x + 1) < 0.5) { m = x + .5 + (v(x) - 0.5) / (v(x) - v(x + 1)); break; }
+      if (l == null || m == null || m <= l) continue; a += m - l; sx += (m - l) * (l + m) / 2; sy += (m - l) * (y + .5); lo = Math.min(lo, y); up = Math.max(up, y); }
+    if (!a) return null; const d = Math.sqrt(4 * a / Math.PI), x = sx / a, y = sy / a, tall = up - lo + 1;
+    return Math.abs(d / rest.d - 1) < 0.2 && Math.hypot(x - rest.x, y - rest.y) < 0.2 * rest.d && Math.abs(tall / d - 1) < 0.15 ? { x, y, d } : null;
+  }
+
+  const api = { outline, plane, pickPlane, background, blobs, track, refine, shift, wander };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Tracker = api;
+})(typeof self !== 'undefined' ? self : this);
